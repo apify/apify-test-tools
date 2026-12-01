@@ -13,15 +13,15 @@ import { gitEnv, runCli as runCliIn, runCliWithInput as runCliWithInputIn, token
 // apify-store/testing-repo-for-github-actions, and the Apify builder clones the same repository
 // (over SSH, with the sandbox org's deploy key installed on it).
 //
-// The repo's `e2e/base` and `e2e/feature` branches are fixtures and never change: `e2e/feature`
+// The repo's `e2e/v0/base` and `e2e/v0/feature` branches are fixtures and never change: `e2e/v0/feature`
 // adds one commit touching only dummy-for-testing-1. Like the reusable workflows, the commands run
-// with `e2e/feature` checked out and compare it with `origin/e2e/base`. The release pipeline rebuilds
+// with `e2e/v0/feature` checked out and compare it with `origin/e2e/v0/base`. The release pipeline rebuilds
 // dummy-for-testing-1 under `latest` on every run, which is fine for a sandbox Actor nobody else uses.
 //
 // Runs with `npm run test:e2e`, kept out of `npm test`. Skipped without the token, e.g. on fork PRs.
 const FIXTURE_REPO = 'https://github.com/apify-store/testing-repo-for-github-actions';
-const BASE_BRANCH = 'e2e/base';
-const FEATURE_BRANCH = 'e2e/feature';
+const BASE_BRANCH = 'e2e/v0/base';
+const FEATURE_BRANCH = 'e2e/v0/feature';
 const CHANGED_ACTOR = 'test-tools-testing-sandbox/dummy-for-testing-1';
 const CHANGED_ACTOR_FOLDER = 'actors/dummy-for-testing-1';
 // The CLI builds from the SSH form of the origin URL, which is what lets a deploy key work.

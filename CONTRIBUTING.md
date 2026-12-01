@@ -96,7 +96,7 @@ Consumers pin `@workflows-v0`, not `@master`. See [Versioning and releases](#ver
   `E2E_TEST_APIFY_TOKEN_DBYPODOIHUZABNQTR` is set. CI passes that secret only to the `E2E tests` job.
   The git `build` and release pipeline tests clone
   [testing-repo-for-github-actions](https://github.com/apify-store/testing-repo-for-github-actions) and
-  use its `e2e/base` and `e2e/feature` branches as fixtures, so never rebase or delete those.
+  use its `e2e/v0/base` and `e2e/v0/feature` branches as fixtures, so never rebase or delete those.
 
 `npm run lint` and `actionlint` (via the `Code checks` workflow) both gate master, so run them before
 pushing workflow changes.

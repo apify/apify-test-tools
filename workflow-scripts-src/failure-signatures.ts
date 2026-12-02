@@ -9,6 +9,9 @@ import { createHash } from 'node:crypto';
 import { appendFile, readFile, writeFile } from 'node:fs/promises';
 import { stripVTControlCharacters } from 'node:util';
 
+import type * as Core from '@actions/core';
+import type { context as Context, getOctokit } from '@actions/github';
+
 const MARKER = 'platform-test-signatures';
 const MARKER_PATTERN = new RegExp(`<!-- ${MARKER} (\\[.*?\\]) -->`);
 const SIGNATURE_LENGTH = 16;
@@ -24,41 +27,9 @@ export interface MatchedFailure {
     issues: number[];
 }
 
-type RepoParams = { owner: string; repo: string };
-type OpenIssuesParams = RepoParams & { state: 'open'; per_page: number };
-type Issue = {
-    number: number;
-    state: string;
-    body?: string | null;
-    pull_request?: unknown;
-    author_association?: string;
-    user?: { type?: string } | null;
-};
-
-export interface GitHubClient {
-    rest: {
-        repos: {
-            get(params: RepoParams): Promise<{ data: { private: boolean } }>;
-        };
-        issues: {
-            listForRepo(params: OpenIssuesParams): Promise<{ data: Issue[] }>;
-            get(params: RepoParams & { issue_number: number }): Promise<{ data: Issue }>;
-            update(params: RepoParams & { issue_number: number; body: string }): Promise<unknown>;
-        };
-    };
-    paginate<Item>(
-        method: (params: OpenIssuesParams) => Promise<{ data: Item[] }>,
-        params: OpenIssuesParams,
-    ): Promise<Item[]>;
-}
-
-interface Core {
-    info(message: string): void;
-    warning(message: string): void;
-    setOutput(name: string, value: string): void;
-}
-
-type ScriptParams = { github: GitHubClient; context: { repo: RepoParams }; core: Core };
+type GitHub = ReturnType<typeof getOctokit>;
+type Issue = Awaited<ReturnType<GitHub['rest']['issues']['get']>>['data'];
+type ScriptParams = { github: GitHub; context: typeof Context; core: typeof Core };
 
 export function normalizeMessage(message: string): string {
     return stripVTControlCharacters(message)

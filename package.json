@@ -36,6 +36,8 @@
         "zod": "^4.6.5"
     },
     "devDependencies": {
+        "@actions/core": "^1.11.1",
+        "@actions/github": "^9.1.1",
         "@apify/eslint-config": "^1.0.0",
         "@apify/tsconfig": "^0.1.1",
         "@types/adm-zip": "^0.5.8",

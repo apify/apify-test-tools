@@ -384,9 +384,10 @@ Optional. Wraps [`actions/stale`](https://github.com/actions/stale) to warn on i
 as **not planned** 30 days later if still inactive. Locked issues are skipped. Pull requests use the same stale and
 close thresholds, with the `Stale` label and no warning or closing comments.
 
-| Input          | Type   | Default | Description                                                          |
-| -------------- | ------ | ------- | -------------------------------------------------------------------- |
-| `stale-months` | number | `6`     | Optional whole number of inactive months (1–12); one month = 30 days |
+| Input             | Type   | Default | Description                                                             |
+| ----------------- | ------ | ------- | ----------------------------------------------------------------------- |
+| `stale-months`    | number | `6`     | Optional whole number of inactive months (1–12); one month = 30 days    |
+| `comment-postfix` | string | `''`    | Optional postfix message to add at the end of the stale warning comment |
 
 ```yaml
 name: Close stale issues
@@ -403,6 +404,7 @@ jobs:
         uses: apify/apify-test-tools/.github/workflows/public_stale-issues.yaml@workflows-v0
         with:
             stale-months: 6
+            comment-postfix: '@SomeCodeOwner @AwesomeTeamMember @org/team-full-backlog'
 ```
 
 With `stale-months: 6`, an issue is labeled `stale` and warned after 180 days without activity, then closed after

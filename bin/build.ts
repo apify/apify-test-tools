@@ -18,6 +18,30 @@ export const LOCAL_SOURCE_VERSION_NUMBER = '0.98';
 // Stands for each Actor's default version: the one its default build tag points to
 export const DEFAULT_VERSION_KEYWORD = 'default';
 
+// Memory the platform gives every build (https://docs.apify.com/platform/actors/development/builds-and-runs/builds).
+// The API has no parameter to change it, so it decides how many builds fit in an account's free memory at once.
+const BUILD_MEMORY_MBYTES = 4096;
+// How often a build the platform refused for lack of memory asks again, and for how long at most: the length of
+// the platform's build timeout, after which waiting for other builds to free memory makes no sense
+const BUILD_START_RETRY_INTERVAL_MS = 30_000;
+const BUILD_START_MAX_WAIT_MS = 30 * 60_000;
+
+// Error types the API answers with when the account has no capacity left right now, which frees up as runs and
+// builds finish. The account limits the queue reads can lag behind, so a build can still hit these.
+const CAPACITY_ERROR_TYPES = ['actor-memory-limit-exceeded', 'concurrent-runs-limit-exceeded'];
+
+export const isCapacityLimitError = (err: unknown): boolean => {
+    const { type, statusCode, message } = (err ?? {}) as { type?: string; statusCode?: number; message?: string };
+    if (type && CAPACITY_ERROR_TYPES.includes(type)) return true;
+    return statusCode === 402 && /memory|concurrent/i.test(message ?? '');
+};
+
+// Global setTimeout rather than node:timers/promises, so tests can fake the wait
+const sleep = async (ms: number) =>
+    new Promise<void>((resolve) => {
+        setTimeout(resolve, ms);
+    });
+
 // Shown whenever an Actor isn't set up the way CI builds need it
 const ACTOR_SETUP_REQUIREMENT =
     'Before using apify-test-tools, every Actor needs at least one build under its default build tag (usually "latest"), ' +
@@ -176,10 +200,25 @@ export class ApifyBuilder {
         }
 
         // We also get back actId so the testing actor can both match by actor ID and name
+        // A capacity error (see isCapacityLimitError) propagates, so runAndSummarizeBuilds can queue the Actor again
         const { id, actId, buildNumber } = await actorClient.build(versionNumber, { useCache });
 
         logger.info(`[${this.actorFullName}]: ${id} (${buildNumber})`);
         return { buildId: id, actorRawId: actId, buildNumber, actorFullName: this.actorFullName };
+    };
+
+    /**
+     * The account's memory not taken by its running Actors and builds, in MB, or undefined when the token can't read
+     * the account limits. The limits can lag behind the platform, so it's an estimate.
+     */
+    getFreeActorMemoryMbytes = async (): Promise<number | undefined> => {
+        try {
+            const { limits, current } = await this.apifyClient.user('me').limits();
+            return Math.max(0, (limits.maxActorMemoryGbytes - current.actorMemoryGbytes) * 1024);
+        } catch (err) {
+            logger.warn(`[${this.actorFullName}]: Couldn't read the account limits: ${(err as Error).message}`);
+            return undefined;
+        }
     };
 
     /**
@@ -323,47 +362,152 @@ export class ApifyBuilder {
     }
 }
 
-export const waitAndSummarizeBuilds = async (
-    startedBuilds: BuildData[],
-    buildersMap: Map<string, ApifyBuilder>,
-    label: string,
-): Promise<BuildData[]> => {
-    logger.info('=========================================');
-    logger.info(`FINISHED ${label}:`);
-    await Promise.all(
-        startedBuilds.map(async (buildData) => {
-            const builder = buildersMap.get(buildData.actorFullName)!;
-            await builder.waitForBuildToFinish(buildData.buildId);
-        }),
+type BuildOneActor = (actorConfig: ActorConfig, builder: ApifyBuilder) => Promise<BuildData>;
+
+type QueuedActor = {
+    actorConfig: ActorConfig;
+    // When the platform first refused to start its build for lack of capacity
+    firstRefusedAt?: number;
+};
+
+/**
+ * Builds the Actors of one account, as many at once as its free memory holds (see BUILD_MEMORY_MBYTES), starting the
+ * next one whenever a build finishes. The account limits can lag behind the platform, so a build the platform still
+ * refuses for lack of capacity goes back to the end of the queue and the number of parallel builds shrinks to the
+ * builds running at that moment. It's started again once one of them finishes, or after a while when none of this
+ * account's builds is running, because other runs hold the memory. A build that starts and then fails is not re-run.
+ */
+const buildAccountActors = async ({
+    actorConfigs,
+    builders,
+    buildOneActor,
+    shared,
+}: {
+    actorConfigs: ActorConfig[];
+    builders: Map<string, ApifyBuilder>;
+    buildOneActor: BuildOneActor;
+    // Set once any account's build fails, so no account starts more builds
+    shared: { failed: boolean };
+}): Promise<BuildData[]> => {
+    const { tokenEnvVar } = actorConfigs[0];
+    const freeMbytes = await builders.get(actorConfigs[0].actorFullName)!.getFreeActorMemoryMbytes();
+    let slots =
+        freeMbytes === undefined ? actorConfigs.length : Math.max(1, Math.floor(freeMbytes / BUILD_MEMORY_MBYTES));
+    logger.info(
+        `[${tokenEnvVar}]: ${freeMbytes === undefined ? 'unknown' : `${Math.floor(freeMbytes)} MB`} of free memory, ` +
+            `building ${Math.min(slots, actorConfigs.length)} of ${actorConfigs.length} Actors at once ` +
+            `(${BUILD_MEMORY_MBYTES} MB each)`,
     );
 
-    logger.info('=========================================');
-    logger.info('SUMMARY:');
-    for (const buildData of startedBuilds.sort((a, b) => a.actorFullName.localeCompare(b.actorFullName))) {
-        logger.info(`[${buildData.actorFullName}]: ${buildData.buildNumber}`);
-    }
-    logger.info('=========================================');
+    const queue: QueuedActor[] = actorConfigs.map((actorConfig) => ({ actorConfig }));
+    // Settle without rejecting, so a build that fails while the loop awaits something else isn't an unhandled rejection
+    const running = new Map<string, Promise<void>>();
+    let failure: unknown;
+    const built: BuildData[] = [];
 
-    return startedBuilds;
+    const startNext = async (): Promise<'started' | 'refused'> => {
+        const queued = queue.shift()!;
+        const { actorFullName } = queued.actorConfig;
+        const builder = builders.get(actorFullName)!;
+        try {
+            const buildData = await buildOneActor(queued.actorConfig, builder);
+            built.push(buildData);
+            running.set(
+                actorFullName,
+                builder.waitForBuildToFinish(buildData.buildId).then(
+                    () => {
+                        running.delete(actorFullName);
+                    },
+                    (err: unknown) => {
+                        running.delete(actorFullName);
+                        failure ??= err;
+                        shared.failed = true;
+                    },
+                ),
+            );
+            return 'started';
+        } catch (err) {
+            if (!isCapacityLimitError(err)) throw err;
+            const firstRefusedAt = queued.firstRefusedAt ?? Date.now();
+            if (Date.now() - firstRefusedAt >= BUILD_START_MAX_WAIT_MS) {
+                throw new Error(
+                    `[BUILD][${actorFullName}]: The account still has no free memory to start the build after ` +
+                        `${BUILD_START_MAX_WAIT_MS / 60_000} minutes of waiting: ${(err as Error).message}`,
+                );
+            }
+            queue.push({ ...queued, firstRefusedAt });
+            slots = Math.max(1, running.size);
+            logger.warn(
+                `[${actorFullName}]: The platform refused the build for lack of free memory ` +
+                    `(${(err as Error).message}). Queued again, building ${slots} Actors at once now.`,
+            );
+            return 'refused';
+        }
+    };
+
+    try {
+        while (queue.length > 0 || running.size > 0) {
+            if (failure) throw failure;
+            let refused = false;
+            while (!shared.failed && !refused && running.size < slots && queue.length > 0) {
+                refused = (await startNext()) === 'refused';
+            }
+            if (failure) throw failure;
+            // Another account's build failed: start nothing more, its error fails the whole step
+            if (shared.failed && running.size === 0) break;
+            if (running.size > 0) {
+                await Promise.race(running.values());
+            } else if (queue.length > 0) {
+                logger.info(`[${tokenEnvVar}]: Waiting ${BUILD_START_RETRY_INTERVAL_MS / 1000} s for free memory`);
+                await sleep(BUILD_START_RETRY_INTERVAL_MS);
+            }
+        }
+    } catch (err) {
+        shared.failed = true;
+        throw err;
+    }
+    return built;
 };
 
 export const runAndSummarizeBuilds = async (
     actorConfigs: ActorConfig[],
     label: string,
-    buildOneActor: (actorConfig: ActorConfig, builder: ApifyBuilder) => Promise<BuildData>,
+    buildOneActor: BuildOneActor,
 ): Promise<BuildData[]> => {
     const buildersByActorFullName = new Map<string, ApifyBuilder>(
         actorConfigs.map((actorConfig) => [actorConfig.actorFullName, ApifyBuilder.fromActorConfig(actorConfig)]),
     );
+    // Each token stands for one account, whose builds share its memory. fromActorConfig above checked it's set.
+    const actorConfigsByToken = new Map<string, ActorConfig[]>();
+    for (const actorConfig of actorConfigs) {
+        const token = process.env[actorConfig.tokenEnvVar]!;
+        actorConfigsByToken.set(token, [...(actorConfigsByToken.get(token) ?? []), actorConfig]);
+    }
+
     logger.info('=========================================');
     logger.info(`STARTED ${label}:`);
-    const startedBuilds = await Promise.all(
-        actorConfigs.map(async (actorConfig) =>
-            buildOneActor(actorConfig, buildersByActorFullName.get(actorConfig.actorFullName)!),
+    const shared = { failed: false };
+    const builtByAccount = await Promise.all(
+        [...actorConfigsByToken.values()].map(async (accountActorConfigs) =>
+            buildAccountActors({
+                actorConfigs: accountActorConfigs,
+                builders: buildersByActorFullName,
+                buildOneActor,
+                shared,
+            }),
         ),
     );
+    const builds = builtByAccount.flat().sort((a, b) => a.actorFullName.localeCompare(b.actorFullName));
 
-    return waitAndSummarizeBuilds(startedBuilds, buildersByActorFullName, label);
+    logger.info('=========================================');
+    logger.info(`FINISHED ${label}`);
+    logger.info('SUMMARY:');
+    for (const buildData of builds) {
+        logger.info(`[${buildData.actorFullName}]: ${buildData.buildNumber}`);
+    }
+    logger.info('=========================================');
+
+    return builds;
 };
 
 type GitBuildPlan = {

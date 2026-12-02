@@ -405,6 +405,9 @@ jobs:
         with:
             stale-months: 6
             comment-postfix: '@SomeCodeOwner @AwesomeTeamMember @org/team-full-backlog'
+        secrets:
+            # Optional: use your downstream PAT for team mentions in comment-postfix.
+            STALE_ISSUES_TOKEN: ${{ secrets.STALE_ISSUES_TOKEN }}
 ```
 
 With `stale-months: 6`, an issue is labeled `stale` and warned after 180 days without activity, then closed after
@@ -413,10 +416,16 @@ Actions happen on a scheduled run after the threshold; large backlogs are proces
 
 The warning comment uses [GitHub's normal issue notifications](https://docs.github.com/en/subscriptions-and-notifications/reference/inbox-filters),
 including notifications for assigned issues, subject to each user's notification settings. It does not add explicit
-@mentions. Subsequent activity causes `actions/stale` to remove the stale label and restart the inactivity period.
+@mentions unless supplied in `comment-postfix`. Subsequent activity causes `actions/stale` to remove the stale label
+and restart the inactivity period.
 
-The caller must grant `issues: write` as shown above. The workflow uses the automatic `GITHUB_TOKEN`; no additional
-secrets, checkout, project dependencies, or Apify configuration are needed.
+The caller must grant `issues: write` as shown above. By default, the workflow uses the automatic `GITHUB_TOKEN`;
+no additional secrets, checkout, project dependencies, or Apify configuration are needed.
+
+For `@org/team` mentions in `comment-postfix`, optionally pass `STALE_ISSUES_TOKEN` as shown above, mapped to your
+repository or organization secret containing a PAT with repository **Issues: write** and organization **Members: read**
+permissions. The token is passed to `actions/stale` as `repo-token`. If omitted or empty, it falls back to
+`GITHUB_TOKEN`. Team notifications must be [enabled for the team](https://docs.github.com/en/organizations/organizing-members-into-teams/configuring-team-notifications).
 
 ## Secrets
 

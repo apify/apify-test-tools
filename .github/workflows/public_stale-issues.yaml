@@ -11,6 +11,10 @@ on:
                 description: Postfix message to include in the stale warning comment.
                 type: string
                 default: ''
+        secrets:
+            STALE_ISSUES_TOKEN:
+                description: Optional PAT with repository Issues write and organization Members read permissions for team mentions in comment-postfix. Defaults to GITHUB_TOKEN.
+                required: false
 
 jobs:
     staleIssues:
@@ -41,6 +45,7 @@ jobs:
             - name: Warn and close stale issues
               uses: actions/stale@v11
               with:
+                  repo-token: ${{ secrets.STALE_ISSUES_TOKEN || secrets.GITHUB_TOKEN }}
                   days-before-issue-stale: ${{ steps.threshold.outputs.result }}
                   days-before-issue-close: 30
                   days-before-pr-stale: ${{ steps.threshold.outputs.result }}

@@ -208,13 +208,14 @@ export const runBuildsFromLocal = async ({
     const preparedBuilds = await Promise.all(
         actorConfigs.map(async (actorConfig) => {
             const actorInfo = await ApifyBuilder.fromActorConfig(actorConfig).getActorInfo();
-            if (requireEnvVarsInSync) {
+            if (requireEnvVarsInSync && dryRun) {
                 const { defaultVersion } = resolveDefaultVersion(actorConfig.actorFullName, actorInfo);
                 assertEnvVarsMatchDefaultVersion(
                     actorConfig.actorFullName,
                     actorInfo,
                     defaultVersion,
                     LOCAL_SOURCE_VERSION_NUMBER,
+                    true,
                 );
             }
             // Zipped and uploaded like `apify push` does, since inline SOURCE_FILES are capped at ~9 MB.
@@ -257,6 +258,9 @@ export const runBuildsFromLocal = async ({
             tarballUrl: await builder.uploadSourceZip(LOCAL_SOURCE_VERSION_NUMBER, zipBuffer),
             sourceType: ActorSourceType.Tarball,
         };
-        return builder.createVersionAndBuild(LOCAL_SOURCE_VERSION_NUMBER, actorVersion, false, actorInfo);
+        return builder.createVersionAndBuild(LOCAL_SOURCE_VERSION_NUMBER, actorVersion, false, {
+            actorInfo,
+            requireEnvVarsInSync,
+        });
     });
 };

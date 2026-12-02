@@ -113,15 +113,47 @@ export function withSignatures(body: string | null | undefined, signatures: stri
  * Issues whose body only the team can have written: any issue in a private repo, else ones opened by a bot or by the
  * repo's owners, members or collaborators. Elsewhere anybody could plant signatures to silence a failure.
  */
-async function trustedIssueFilter(github: GitHubClient, repo: RepoParams) {
-    const { data } = await github.rest.repos.get(repo);
-    return (issue: Issue) =>
+export function isTrustedIssue(
+    issue: Pick<Issue, 'pull_request' | 'author_association' | 'user'>,
+    isPrivateRepo: boolean,
+): boolean {
+    return (
         !issue.pull_request &&
-        (data.private || issue.user?.type === 'Bot' || TRUSTED_AUTHORS.includes(issue.author_association ?? ''));
+        (isPrivateRepo || issue.user?.type === 'Bot' || TRUSTED_AUTHORS.includes(issue.author_association ?? ''))
+    );
 }
 
 function addTo<Key, Value>(map: Map<Key, Value[]>, key: Key, value: Value) {
     map.set(key, [...(map.get(key) ?? []), value]);
+}
+
+export function matchFailures(
+    failures: Omit<MatchedFailure, 'issues'>[],
+    trustedIssues: Pick<Issue, 'number' | 'body'>[],
+) {
+    const issuesBySignature = new Map<string, number[]>();
+    for (const issue of trustedIssues) {
+        for (const signature of parseSignatures(issue.body)) addTo(issuesBySignature, signature, issue.number);
+    }
+
+    const matched: MatchedFailure[] = failures.map((failure) => ({
+        ...failure,
+        issues: issuesBySignature.get(failure.signature) ?? [],
+    }));
+    const knownIssues = [...new Set(matched.flatMap((failure) => failure.issues))];
+    const unmatched = matched.filter((failure) => failure.issues.length === 0);
+    const knownRefs = knownIssues.map((n) => `#${n}`).join(', ');
+
+    const isPartlyKnown = knownIssues.length > 0 && unmatched.length > 0;
+    const unmatchedTests = [...new Set(unmatched.map((failure) => failure.test))];
+    const note = isPartlyKnown
+        ? [
+              `Open issues ${knownRefs} already cover the other failures, so check only these failing tests:`,
+              ...unmatchedTests.map((test) => `- ${test}`),
+          ].join('\n')
+        : undefined;
+
+    return { matched, knownIssues, allKnown: unmatched.length === 0, note };
 }
 
 async function readJson(path: string): Promise<unknown> {
@@ -156,37 +188,18 @@ export async function matchKnownFailures({
         state: 'open',
         per_page: 100,
     });
-    const isTrusted = await trustedIssueFilter(github, context.repo);
-    const issuesBySignature = new Map<string, number[]>();
-    for (const issue of openIssues.filter(isTrusted)) {
-        for (const signature of parseSignatures(issue.body)) addTo(issuesBySignature, signature, issue.number);
-    }
+    const { data: repo } = await github.rest.repos.get(context.repo);
 
-    const matched: MatchedFailure[] = failures.map((failure) => ({
-        ...failure,
-        issues: issuesBySignature.get(failure.signature) ?? [],
-    }));
+    const trustedIssues = openIssues.filter((issue) => isTrustedIssue(issue, repo.private));
+    const { matched, knownIssues, allKnown, note } = matchFailures(failures, trustedIssues);
+
     await writeFile(matchesPath, JSON.stringify(matched));
-
-    const knownIssues = [...new Set(matched.flatMap((failure) => failure.issues))];
     if (knownIssues.length > 0) await appendFile(duplicatesPath, knownIssues.map((n) => `${n}\n`).join(''));
-    const unmatched = matched.filter((failure) => failure.issues.length === 0);
-    const knownRefs = knownIssues.map((n) => `#${n}`).join(', ');
-
-    core.setOutput('all-known', String(unmatched.length === 0));
-    const isPartlyKnown = knownIssues.length > 0 && unmatched.length > 0;
-    if (isPartlyKnown) {
-        const unmatchedTests = [...new Set(unmatched.map((failure) => failure.test))];
-        core.setOutput(
-            'note',
-            [
-                `Open issues ${knownRefs} already cover the other failures, so check only these failing tests:`,
-                ...unmatchedTests.map((test) => `- ${test}`),
-            ].join('\n'),
-        );
-    }
-    const coveredBy = knownRefs ? ` (${knownRefs})` : '';
-    core.info(`${matched.length - unmatched.length} of ${matched.length} failures match open issues${coveredBy}`);
+    core.setOutput('all-known', String(allKnown));
+    if (note) core.setOutput('note', note);
+    const knownCount = matched.filter((failure) => failure.issues.length > 0).length;
+    const coveredBy = knownIssues.length > 0 ? ` (${knownIssues.map((n) => `#${n}`).join(', ')})` : '';
+    core.info(`${knownCount} of ${matched.length} failures match open issues${coveredBy}`);
 }
 
 type DedupeAnswer = { issues?: unknown; tests?: unknown };
@@ -208,17 +221,11 @@ function readTestsByIssue(answer: DedupeAnswer | undefined): Map<number, string[
     return testsByIssue;
 }
 
-export async function recordSignatures({
-    github,
-    context,
-    core,
-    matchesPath,
-    dedupePath,
-    newIssueNumber,
-}: ScriptParams & { matchesPath: string; dedupePath: string; newIssueNumber?: number }) {
-    const failures = (await readJson(matchesPath)) as MatchedFailure[] | undefined;
-    if (!failures) return;
-    const answer = (await readJson(dedupePath)) as DedupeAnswer | undefined;
+export function signaturesToRecord(
+    failures: MatchedFailure[],
+    answer: DedupeAnswer | undefined,
+    newIssueNumber?: number,
+): Map<number, string[]> {
     const testsByIssue = readTestsByIssue(answer);
 
     const unmatched = failures.filter((failure) => failure.issues.length === 0);
@@ -236,13 +243,28 @@ export async function recordSignatures({
         const issueNumber = isNameUnique ? (namedIssue ?? fallbackIssue) : undefined;
         if (issueNumber !== undefined) addTo(signaturesByIssue, issueNumber, failure.signature);
     }
+    return signaturesByIssue;
+}
 
+export async function recordSignatures({
+    github,
+    context,
+    core,
+    matchesPath,
+    dedupePath,
+    newIssueNumber,
+}: ScriptParams & { matchesPath: string; dedupePath: string; newIssueNumber?: number }) {
+    const failures = (await readJson(matchesPath)) as MatchedFailure[] | undefined;
+    if (!failures) return;
+    const answer = (await readJson(dedupePath)) as DedupeAnswer | undefined;
+    const signaturesByIssue = signaturesToRecord(failures, answer, newIssueNumber);
     if (signaturesByIssue.size === 0) return;
-    const isTrusted = await trustedIssueFilter(github, context.repo);
+
+    const { data: repo } = await github.rest.repos.get(context.repo);
     for (const [issueNumber, signatures] of signaturesByIssue) {
         try {
             const { data: issue } = await github.rest.issues.get({ ...context.repo, issue_number: issueNumber });
-            const canHoldSignatures = issue.state === 'open' && isTrusted(issue);
+            const canHoldSignatures = issue.state === 'open' && isTrustedIssue(issue, repo.private);
             if (!canHoldSignatures) {
                 core.warning(
                     `#${issueNumber} isn't an open issue from this repo's team, so no signatures are recorded`,

@@ -1,8 +1,4 @@
-import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
-import path from 'node:path';
-
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { describe, expect, it } from 'vitest';
 
 import type * as FailureSignatures from '../../../workflow-scripts-src/failure-signatures.js';
 
@@ -11,11 +7,12 @@ const BUNDLE = new URL('../../../.github/scripts/failure-signatures.mjs', import
 const {
     OUTSIDE_TESTS,
     failuresFromReport,
-    matchKnownFailures,
+    isTrustedIssue,
+    matchFailures,
     normalizeMessage,
     parseSignatures,
-    recordSignatures,
     signatureOf,
+    signaturesToRecord,
     withSignatures,
 }: typeof FailureSignatures = await import(BUNDLE);
 
@@ -96,244 +93,105 @@ describe('withSignatures', () => {
     });
 });
 
-describe('matchKnownFailures and recordSignatures', () => {
-    type FakeIssue = {
-        number: number;
-        state: string;
-        body: string | null;
-        author_association?: string;
-        user?: { type: string };
-        pull_request?: object;
-    };
-
-    const context = { repo: { owner: 'my-org', repo: 'my-repo' } };
-    const detail = signatureOf('detail', 'Blocked after 3 retries');
-    const search = signatureOf('search', 'Expected 10 items, got 0');
-    const marker = (...signatures: string[]) => `<!-- platform-test-signatures ${JSON.stringify(signatures)} -->`;
-    const issue = (number: number, body: string | null, extra: Partial<FakeIssue> = {}): FakeIssue => ({
-        number,
-        state: 'open',
-        body,
-        author_association: 'MEMBER',
-        ...extra,
-    });
-
-    function fakeGitHub(
-        issues: FakeIssue[],
-        { updateError, isPrivate = false }: { updateError?: Error; isPrivate?: boolean } = {},
-    ) {
-        const repoIssues = structuredClone(issues);
-        const client: FailureSignatures.GitHubClient = {
-            rest: {
-                repos: { get: async () => ({ data: { private: isPrivate } }) },
-                issues: {
-                    listForRepo: async () => ({ data: repoIssues.filter((candidate) => candidate.state === 'open') }),
-                    get: async ({ issue_number: issueNumber }) => ({
-                        data: repoIssues.find((candidate) => candidate.number === issueNumber)!,
-                    }),
-                    update: async ({ issue_number: issueNumber, body }) => {
-                        if (updateError) throw updateError;
-                        repoIssues.find((candidate) => candidate.number === issueNumber)!.body = body;
-                    },
-                },
-            },
-            paginate: async (method, params) => (await method(params)).data,
-        };
-        return { client, issues: repoIssues };
-    }
-
-    function fakeCore() {
-        const outputs: Record<string, string> = {};
-        const warnings: string[] = [];
-        const core = {
-            info: () => undefined,
-            warning: (message: string) => warnings.push(message),
-            setOutput: (name: string, value: string) => {
-                outputs[name] = value;
-            },
-        };
-        return { core, outputs, warnings };
-    }
-
-    let dir: string;
-    let paths: { reportPath: string; matchesPath: string; duplicatesPath: string; dedupePath: string };
-
-    beforeEach(async () => {
-        dir = await mkdtemp(path.join(tmpdir(), 'failure-signatures-'));
-        paths = {
-            reportPath: path.join(dir, 'test-report.json'),
-            matchesPath: path.join(dir, 'matches.json'),
-            duplicatesPath: path.join(dir, 'duplicate-of.txt'),
-            dedupePath: path.join(dir, 'dedupe.json'),
-        };
-        const report = {
-            tests: [
-                { name: 'detail', status: 'failed', failureMessages: ['Blocked after 3 retries'] },
-                { name: 'search', status: 'failed', failureMessages: ['Expected 10 items, got 0'] },
-            ],
-        };
-        await writeFile(paths.reportPath, JSON.stringify(report));
-    });
-
-    afterEach(async () => {
-        await rm(dir, { recursive: true, force: true });
-    });
-
-    const match = async (github: FailureSignatures.GitHubClient) => {
-        const fake = fakeCore();
-        await matchKnownFailures({ github, context, core: fake.core, ...paths });
-        return fake;
-    };
-
-    const record = async (github: FailureSignatures.GitHubClient, newIssueNumber?: number) => {
-        const fake = fakeCore();
-        await recordSignatures({ github, context, core: fake.core, ...paths, newIssueNumber });
-        return fake;
-    };
-
-    const answer = async (dedupe: object) => writeFile(paths.dedupePath, JSON.stringify(dedupe));
-
-    it('matches every failure to the open issues that recorded it', async () => {
-        const { client } = fakeGitHub([issue(1, `Blocked\n\n${marker(detail)}`), issue(2, marker(search))]);
-
-        const { outputs } = await match(client);
-
-        expect(outputs).toStrictEqual({ 'all-known': 'true' });
-        expect(await readFile(paths.duplicatesPath, 'utf8')).toBe('1\n2\n');
-    });
-
-    it('lists the failing tests left when only some match', async () => {
-        const { client } = fakeGitHub([issue(1, marker(detail))]);
-
-        const { outputs } = await match(client);
-
-        expect(outputs).toStrictEqual({
-            'all-known': 'false',
-            note: 'Open issues #1 already cover the other failures, so check only these failing tests:\n- search',
-        });
-    });
-
-    it('ignores pull requests and issues from outside the team', async () => {
-        const { client } = fakeGitHub([
-            issue(1, marker(detail, search), { author_association: undefined }),
-            issue(2, marker(detail, search), { pull_request: {} }),
-        ]);
-
-        const { outputs } = await match(client);
-
-        expect(outputs).toStrictEqual({ 'all-known': 'false' });
-    });
+describe('isTrustedIssue', () => {
+    // The check reads only these fields; a real issue from the API has many more.
+    const issue = (fields: { author_association: string; user?: { type: string }; pull_request?: object }) =>
+        fields as unknown as Parameters<typeof isTrustedIssue>[0];
 
     it.each([
-        ['the report is unreadable', 'not json', 1],
-        ['the report lists no failures', '{"errors":[]}', 0],
-    ])('matches nothing when %s', async (_, report, warningCount) => {
-        await writeFile(paths.reportPath, report);
-
-        const { outputs, warnings } = await match(fakeGitHub([]).client);
-
-        expect(outputs).toStrictEqual({});
-        expect(warnings).toHaveLength(warningCount);
+        ['trusts a member', issue({ author_association: 'MEMBER' }), false, true],
+        ['trusts a bot', issue({ author_association: 'NONE', user: { type: 'Bot' } }), false, true],
+        ['ignores anybody else', issue({ author_association: 'NONE' }), false, false],
+        ['trusts anybody in a private repo', issue({ author_association: 'NONE' }), true, true],
+        ['ignores pull requests', issue({ author_association: 'MEMBER', pull_request: {} }), true, false],
+    ])('%s', (_, candidate, isPrivateRepo, expected) => {
+        expect(isTrustedIssue(candidate, isPrivateRepo)).toBe(expected);
     });
+});
 
-    it('records the failures the check named on its issue and the rest on the new issue', async () => {
-        const { client, issues } = fakeGitHub([
-            issue(1, 'Blocked'),
-            issue(3, 'New issue', { author_association: undefined, user: { type: 'Bot' } }),
-        ]);
-        await match(client);
-        await answer({ issues: [1], tests: { '#1': ['detail'] }, uncovered: 'search' });
+const detail = { test: 'detail', signature: signatureOf('detail', 'Blocked after 3 retries') };
+const search = { test: 'search', signature: signatureOf('search', 'Expected 10 items, got 0') };
+const marker = (...signatures: string[]) => `<!-- platform-test-signatures ${JSON.stringify(signatures)} -->`;
 
-        await record(client, 3);
+describe('matchFailures', () => {
+    it('matches every failure to the open issues that recorded it', () => {
+        const issues = [
+            { number: 1, body: `Blocked\n\n${marker(detail.signature)}` },
+            { number: 2, body: marker(search.signature) },
+        ];
 
-        expect(issues.map((candidate) => candidate.body)).toStrictEqual([
-            `Blocked\n\n${marker(detail)}`,
-            `New issue\n\n${marker(search)}`,
-        ]);
-    });
-
-    it('records nothing on the new issue when the check named an issue without its tests', async () => {
-        const { client, issues } = fakeGitHub([issue(1, 'Blocked'), issue(3, 'New issue')]);
-        await match(client);
-        await answer({ issues: [1], uncovered: 'search' });
-
-        await record(client, 3);
-
-        expect(issues.map((candidate) => candidate.body)).toStrictEqual(['Blocked', 'New issue']);
-    });
-
-    it('skips issues that are closed or from outside the team', async () => {
-        const { client, issues } = fakeGitHub([
-            issue(1, 'Old', { state: 'closed' }),
-            issue(2, 'External', { author_association: 'NONE' }),
-            issue(3, 'New'),
-        ]);
-        await match(client);
-        await answer({ issues: [1, 2], tests: { '1': ['detail'], '2': ['search'], '-4': ['detail'] } });
-
-        const { warnings } = await record(client, 3);
-
-        expect(issues.map((candidate) => candidate.body)).toStrictEqual(['Old', 'External', 'New']);
-        expect(warnings).toStrictEqual([
-            "#1 isn't an open issue from this repo's team, so no signatures are recorded",
-            "#2 isn't an open issue from this repo's team, so no signatures are recorded",
-        ]);
-    });
-
-    it('warns when an update fails', async () => {
-        const { client } = fakeGitHub([issue(3, 'New')], { updateError: new Error('Forbidden') });
-        await match(client);
-
-        const { warnings } = await record(client, 3);
-
-        expect(warnings).toStrictEqual(['Could not record the failure signatures on #3: Forbidden']);
-    });
-
-    it('records nothing for failures that already matched', async () => {
-        const { client, issues } = fakeGitHub([issue(1, marker(detail, search)), issue(3, 'New')]);
-        await match(client);
-
-        await record(client, 3);
-
-        expect(issues.map((candidate) => candidate.body)).toStrictEqual([marker(detail, search), 'New']);
-    });
-
-    it('records nothing when matching never ran', async () => {
-        const { client, issues } = fakeGitHub([issue(3, 'New')]);
-
-        await record(client, 3);
-
-        expect(issues[0].body).toBe('New');
-    });
-
-    it('trusts every issue in a private repo', async () => {
-        const { client } = fakeGitHub([issue(1, marker(detail, search), { author_association: 'NONE' })], {
-            isPrivate: true,
+        expect(matchFailures([detail, search], issues)).toStrictEqual({
+            matched: [
+                { ...detail, issues: [1] },
+                { ...search, issues: [2] },
+            ],
+            knownIssues: [1, 2],
+            allKnown: true,
+            note: undefined,
         });
-
-        const { outputs } = await match(client);
-
-        expect(outputs['all-known']).toBe('true');
     });
 
-    it('still falls back to the new issue when the check also names an already matched issue', async () => {
-        const { client, issues } = fakeGitHub([issue(1, marker(detail)), issue(3, 'New')]);
-        await match(client);
-        await answer({ issues: [1], uncovered: 'search' });
+    it('lists the failing tests left when only some match', () => {
+        const { allKnown, note } = matchFailures([detail, search], [{ number: 1, body: marker(detail.signature) }]);
 
-        await record(client, 3);
-
-        expect(issues[1].body).toBe(`New\n\n${marker(search)}`);
+        expect(allKnown).toBe(false);
+        expect(note).toBe(
+            'Open issues #1 already cover the other failures, so check only these failing tests:\n- search',
+        );
     });
 
-    it('records nothing for errors outside the tests when several failed at once', async () => {
-        await writeFile(paths.reportPath, JSON.stringify({ errors: ['Import failed', 'Vitest crashed'] }));
-        const { client, issues } = fakeGitHub([issue(1, 'Import'), issue(3, 'New')]);
-        await match(client);
-        await answer({ issues: [1], tests: { '1': [OUTSIDE_TESTS] }, uncovered: 'crash' });
+    it('matches nothing on issues without signatures', () => {
+        const { knownIssues, allKnown, note } = matchFailures([detail], [{ number: 1, body: null }]);
 
-        await record(client, 3);
+        expect({ knownIssues, allKnown, note }).toStrictEqual({ knownIssues: [], allKnown: false, note: undefined });
+    });
+});
 
-        expect(issues.map((candidate) => candidate.body)).toStrictEqual(['Import', 'New']);
+describe('signaturesToRecord', () => {
+    const unmatched = (...failures: (typeof detail)[]) => failures.map((failure) => ({ ...failure, issues: [] }));
+
+    it('records the failures the check named on its issue and the rest on the new issue', () => {
+        const answer = { issues: [1], tests: { '#1': ['detail'] } };
+
+        expect(signaturesToRecord(unmatched(detail, search), answer, 3)).toStrictEqual(
+            new Map([
+                [1, [detail.signature]],
+                [3, [search.signature]],
+            ]),
+        );
+    });
+
+    it('records nothing on the new issue when the check named an issue without its tests', () => {
+        const answer = { issues: [1] };
+
+        expect(signaturesToRecord(unmatched(detail, search), answer, 3)).toStrictEqual(new Map());
+    });
+
+    it('still falls back to the new issue when the check also names an already matched issue', () => {
+        const failures = [{ ...detail, issues: [1] }, ...unmatched(search)];
+
+        expect(signaturesToRecord(failures, { issues: [1] }, 3)).toStrictEqual(new Map([[3, [search.signature]]]));
+    });
+
+    it('records nothing for failures that already matched', () => {
+        const failures = [
+            { ...detail, issues: [1] },
+            { ...search, issues: [1] },
+        ];
+
+        expect(signaturesToRecord(failures, undefined, 3)).toStrictEqual(new Map());
+    });
+
+    it('ignores issue numbers in the answer that are not positive integers', () => {
+        const answer = { issues: [], tests: { '-4': ['detail'], abc: ['search'] } };
+
+        expect(signaturesToRecord(unmatched(detail, search), answer)).toStrictEqual(new Map());
+    });
+
+    it('records nothing for errors outside the tests when several failed at once', () => {
+        const failures = unmatched(...failuresFromReport({ errors: ['Import failed', 'Vitest crashed'] }));
+        const answer = { issues: [1], tests: { '1': [OUTSIDE_TESTS] } };
+
+        expect(signaturesToRecord(failures, answer, 3)).toStrictEqual(new Map());
     });
 });

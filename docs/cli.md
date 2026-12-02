@@ -260,9 +260,10 @@ To build from a different repository on purpose, e.g. when moving an Actor, pass
 Tests should run the Actor with the same env vars users run it with. Pass `--require-env-vars-in-sync` to `build` or
 `build-from-local` to compare the env vars of the version they build (e.g. `0.99`, or `0.98` for `build-from-local`)
 with those of the default version, and fail if a name is missing or extra. Only names are compared, since the API
-doesn't return secret values. A version that doesn't exist yet counts as having no env vars, so if the default
-version has any, create the test version on the platform with the same env vars first. A dry run checks the env vars
-too.
+doesn't return secret values. A missing version is created before its env vars are checked. If they still differ,
+the command fails before building; add or remove env vars on the created version so their names match. A dry run
+reports that a missing version would be created and treats it as having no env vars: it passes if the default
+version has none, and fails otherwise.
 
 The CLI leaves it off by default, so a one-off build, e.g. of a debug branch, isn't held up by it.
 [`public_pr-build-test.yaml`](workflows.md#public_pr-build-testyaml) turns it on by default; set its

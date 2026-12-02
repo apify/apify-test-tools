@@ -250,11 +250,19 @@ export const runBuildsFromLocal = async ({
         preparedBuilds.map((prepared) => [prepared.actorConfig.actorFullName, prepared]),
     );
 
+    // The queue starts an Actor again when the platform refuses its build for lack of memory, so the zip is uploaded once
+    const tarballUrlsByActorFullName = new Map<string, string>();
+
     return runAndSummarizeBuilds(actorConfigs, 'LOCAL BUILDS', async (actorConfig, builder) => {
         const { actorInfo, zipBuffer } = preparedByActorFullName.get(actorConfig.actorFullName)!;
+        let tarballUrl = tarballUrlsByActorFullName.get(actorConfig.actorFullName);
+        if (!tarballUrl) {
+            tarballUrl = await builder.uploadSourceZip(LOCAL_SOURCE_VERSION_NUMBER, zipBuffer);
+            tarballUrlsByActorFullName.set(actorConfig.actorFullName, tarballUrl);
+        }
         const actorVersion: ApifyClientTypes.ActorVersion = {
             versionNumber: LOCAL_SOURCE_VERSION_NUMBER,
-            tarballUrl: await builder.uploadSourceZip(LOCAL_SOURCE_VERSION_NUMBER, zipBuffer),
+            tarballUrl,
             sourceType: ActorSourceType.Tarball,
         };
         return builder.createVersionAndBuild(LOCAL_SOURCE_VERSION_NUMBER, actorVersion, false, actorInfo);

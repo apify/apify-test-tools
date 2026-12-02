@@ -13,7 +13,9 @@ import {
     buildActors,
     buildOrReuseActors,
     deleteOldBuilds,
+    isCapacityLimitError,
     resolveDefaultVersion,
+    runAndSummarizeBuilds,
     runBuilds,
 } from '../../../bin/build.js';
 import * as Git from '../../../bin/git.js';
@@ -434,5 +436,189 @@ describe('buildOrReuseActors', () => {
         await expect(
             planned([{ actorFullName: 'owner/a', build: 'default' }, { actorFullName: 'owner/a' }]),
         ).resolves.toStrictEqual(['owner/a']);
+    });
+});
+
+describe('isCapacityLimitError', () => {
+    it.each([
+        ['the memory limit type', { type: 'actor-memory-limit-exceeded', statusCode: 402 }],
+        ['the concurrent runs type', { type: 'concurrent-runs-limit-exceeded', statusCode: 402 }],
+        ['a 402 about memory', { statusCode: 402, message: 'By launching this job you will exceed the memory limit' }],
+    ])('is true for %s', (_, err) => {
+        expect(isCapacityLimitError(err)).toBe(true);
+    });
+
+    it.each([
+        ['another 402', { statusCode: 402, message: 'Monthly usage limit reached' }],
+        ['another error', new Error('Actor not found')],
+        ['undefined', undefined],
+    ])('is false for %s', (_, err) => {
+        expect(isCapacityLimitError(err)).toBe(false);
+    });
+});
+
+describe('runAndSummarizeBuilds queue', () => {
+    const TOKEN_A = 'APIFY_TOKEN_QUEUE_A';
+    const TOKEN_B = 'APIFY_TOKEN_QUEUE_B';
+    const config = (actorFullName: string, tokenEnvVar = TOKEN_A) =>
+        ({ actorFullName, tokenEnvVar }) as unknown as ActorConfig;
+    const capacityError = () =>
+        Object.assign(new Error('exceed the memory limit'), { type: 'actor-memory-limit-exceeded', statusCode: 402 });
+
+    // Free memory each account reports, by token env var. Undefined stands for limits the token can't read.
+    let freeMbytes: Record<string, number | undefined>;
+    // Settles the build of the Actor with this name, as the platform would when it finishes
+    let finishers: Map<string, { resolve: () => void; reject: (err: Error) => void }>;
+    let started: string[];
+    let buildOneActor: ReturnType<typeof vi.fn>;
+
+    beforeEach(() => {
+        vi.stubEnv(TOKEN_A, 'token-a');
+        vi.stubEnv(TOKEN_B, 'token-b');
+        freeMbytes = { [TOKEN_A]: 8192, [TOKEN_B]: 8192 };
+        finishers = new Map();
+        started = [];
+        vi.spyOn(ApifyBuilder, 'fromActorConfig').mockImplementation(
+            (actorConfig) =>
+                ({
+                    getFreeActorMemoryMbytes: async () => freeMbytes[actorConfig.tokenEnvVar],
+                    waitForBuildToFinish: async (buildId: string) =>
+                        new Promise<void>((resolve, reject) => {
+                            finishers.set(buildId, { resolve, reject });
+                        }),
+                }) as unknown as ApifyBuilder,
+        );
+        buildOneActor = vi.fn(async (actorConfig: ActorConfig) => {
+            started.push(actorConfig.actorFullName);
+            return {
+                buildId: actorConfig.actorFullName,
+                actorRawId: 'raw',
+                buildNumber: '0.99.1',
+                actorFullName: actorConfig.actorFullName,
+            };
+        });
+    });
+
+    afterEach(() => {
+        vi.useRealTimers();
+        vi.unstubAllEnvs();
+        vi.restoreAllMocks();
+    });
+
+    const run = async (actorConfigs: ActorConfig[]) =>
+        runAndSummarizeBuilds(actorConfigs, 'BUILDS', buildOneActor as never);
+    const finish = (actorFullName: string) => finishers.get(actorFullName)!.resolve();
+    const expectStarted = async (names: string[]) => vi.waitFor(() => expect(started).toStrictEqual(names));
+
+    it('builds only as many Actors at once as the free memory holds', async () => {
+        const result = run([config('owner/c'), config('owner/a'), config('owner/b')]);
+        await expectStarted(['owner/c', 'owner/a']);
+
+        finish('owner/c');
+        await expectStarted(['owner/c', 'owner/a', 'owner/b']);
+        finish('owner/a');
+        finish('owner/b');
+
+        // Sorted by name, like the summary
+        await expect(result).resolves.toStrictEqual(
+            ['owner/a', 'owner/b', 'owner/c'].map((name) => expect.objectContaining({ actorFullName: name })),
+        );
+    });
+
+    it('gives each account its own memory', async () => {
+        freeMbytes = { [TOKEN_A]: 4096, [TOKEN_B]: 4096 };
+        const result = run([config('owner/a1'), config('owner/a2'), config('owner/b1', TOKEN_B)]);
+        await expectStarted(['owner/a1', 'owner/b1']);
+
+        finish('owner/a1');
+        await expectStarted(['owner/a1', 'owner/b1', 'owner/a2']);
+        finish('owner/a2');
+        finish('owner/b1');
+        await expect(result).resolves.toHaveLength(3);
+    });
+
+    it('starts at least one build when the free memory looks too small', async () => {
+        freeMbytes = { [TOKEN_A]: 1024 };
+        const result = run([config('owner/a'), config('owner/b')]);
+        await expectStarted(['owner/a']);
+        finish('owner/a');
+        await expectStarted(['owner/a', 'owner/b']);
+        finish('owner/b');
+        await expect(result).resolves.toHaveLength(2);
+    });
+
+    it('starts every build at once when the limits are unknown', async () => {
+        freeMbytes = { [TOKEN_A]: undefined };
+        const result = run([config('owner/a'), config('owner/b'), config('owner/c')]);
+        await expectStarted(['owner/a', 'owner/b', 'owner/c']);
+        ['owner/a', 'owner/b', 'owner/c'].forEach(finish);
+        await expect(result).resolves.toHaveLength(3);
+    });
+
+    it('queues a refused build again and builds only as many at once as were running', async () => {
+        freeMbytes = { [TOKEN_A]: 3 * 4096 };
+        buildOneActor
+            .mockImplementationOnce(buildOneActor.getMockImplementation()!)
+            .mockImplementationOnce(buildOneActor.getMockImplementation()!)
+            .mockRejectedValueOnce(capacityError());
+        const result = run([config('owner/a'), config('owner/b'), config('owner/c'), config('owner/d')]);
+        await expectStarted(['owner/a', 'owner/b']);
+        // owner/c went back to the queue behind owner/d, and only 2 builds run at once from now on
+        finish('owner/a');
+        await expectStarted(['owner/a', 'owner/b', 'owner/d']);
+        finish('owner/b');
+        await expectStarted(['owner/a', 'owner/b', 'owner/d', 'owner/c']);
+        finish('owner/d');
+        finish('owner/c');
+        await expect(result).resolves.toHaveLength(4);
+    });
+
+    it('waits and tries again when none of its builds runs to free memory', async () => {
+        vi.useFakeTimers();
+        buildOneActor.mockRejectedValueOnce(capacityError());
+        const result = run([config('owner/a')]);
+        await vi.advanceTimersByTimeAsync(0);
+        expect(started).toStrictEqual([]);
+
+        await vi.advanceTimersByTimeAsync(30_000);
+        await expectStarted(['owner/a']);
+        finish('owner/a');
+        await expect(result).resolves.toHaveLength(1);
+    });
+
+    it('gives up when the platform keeps refusing the build', async () => {
+        vi.useFakeTimers();
+        buildOneActor.mockRejectedValue(capacityError());
+        const result = run([config('owner/a')]);
+        const assertion = expect(result).rejects.toThrow('still has no free memory to start the build');
+        await vi.advanceTimersByTimeAsync(31 * 60_000);
+        await assertion;
+    });
+
+    it('does not queue again a build that fails to start for another reason', async () => {
+        freeMbytes = { [TOKEN_A]: 4096 };
+        buildOneActor.mockRejectedValueOnce(new Error('Actor not found'));
+        await expect(run([config('owner/a'), config('owner/b')])).rejects.toThrow('Actor not found');
+        expect(buildOneActor).toHaveBeenCalledTimes(1);
+    });
+
+    it('starts no more builds in any account once a build fails', async () => {
+        freeMbytes = { [TOKEN_A]: 4096, [TOKEN_B]: 4096 };
+        const result = run([
+            config('owner/a1'),
+            config('owner/a2'),
+            config('owner/b1', TOKEN_B),
+            config('owner/b2', TOKEN_B),
+        ]);
+        const assertion = expect(result).rejects.toThrow('Build failed');
+        await expectStarted(['owner/a1', 'owner/b1']);
+
+        finishers.get('owner/a1')!.reject(new Error('Build failed'));
+        await assertion;
+        finish('owner/b1');
+        await new Promise((resolve) => {
+            setTimeout(resolve, 10);
+        });
+        expect(started).toStrictEqual(['owner/a1', 'owner/b1']);
     });
 });

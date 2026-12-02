@@ -32,16 +32,19 @@ type Issue = Awaited<ReturnType<GitHub['rest']['issues']['get']>>['data'];
 type ScriptParams = { github: GitHub; context: typeof Context; core: typeof Core };
 
 export function normalizeMessage(message: string): string {
-    return stripVTControlCharacters(message)
-        .replace(/https?:\/\/\S+/g, '<url>')
-        .replace(/\d{4}-\d{2}-\d{2}[T ][\d:.]+Z?/g, '<time>')
-        .replace(/\b[\da-f]{8}-[\da-f]{4}-[\da-f]{4}-[\da-f]{4}-[\da-f]{12}\b/gi, '<id>')
-        .replace(/\b(?=[a-z\d]*\d)(?=[a-z\d]*[a-z])[a-z\d]{17}\b/gi, '<id>')
-        .replace(/\b(?=[\da-f]*[a-f])(?=[\da-f]*\d)[\da-f]{8,}\b/gi, '<hex>')
-        .replace(/\d+(\.\d+)?/g, '<n>')
-        .replace(/\s+/g, ' ')
-        .trim()
-        .slice(0, 300);
+    return (
+        stripVTControlCharacters(message)
+            .replace(/https?:\/\/\S+/g, '<url>')
+            .replace(/\d{4}-\d{2}-\d{2}[T ][\d:.]+Z?/g, '<time>')
+            .replace(/\b[\da-f]{8}-[\da-f]{4}-[\da-f]{4}-[\da-f]{4}-[\da-f]{12}\b/gi, '<id>')
+            .replace(/\b(?=[a-z\d]*\d)(?=[a-z\d]*[a-z])[a-z\d]{17}\b/gi, '<id>')
+            .replace(/\b(?=[\da-f]*[a-f])(?=[\da-f]*\d)[\da-f]{8,}\b/gi, '<hex>')
+            // Status and exit codes tell failures apart, so they stay
+            .replace(/(?<!\d)(?<!(?:code|status):? )\d+(\.\d+)?/gi, '<n>')
+            .replace(/\s+/g, ' ')
+            .trim()
+            .slice(0, 300)
+    );
 }
 
 export function signatureOf(test: string, message: string): string {
@@ -124,7 +127,10 @@ export function matchFailures(
           ].join('\n')
         : undefined;
 
-    return { matched, knownIssues, allKnown: unmatched.length === 0, note };
+    const coveredBy = knownRefs ? ` (${knownRefs})` : '';
+    const summary = `${matched.length - unmatched.length} of ${matched.length} failures match open issues${coveredBy}`;
+
+    return { matched, knownIssues, allKnown: unmatched.length === 0, note, summary };
 }
 
 async function readJson(path: string): Promise<unknown> {
@@ -162,15 +168,13 @@ export async function matchKnownFailures({
     const { data: repo } = await github.rest.repos.get(context.repo);
 
     const trustedIssues = openIssues.filter((issue) => isTrustedIssue(issue, repo.private));
-    const { matched, knownIssues, allKnown, note } = matchFailures(failures, trustedIssues);
+    const { matched, knownIssues, allKnown, note, summary } = matchFailures(failures, trustedIssues);
 
     await writeFile(matchesPath, JSON.stringify(matched));
     if (knownIssues.length > 0) await appendFile(duplicatesPath, knownIssues.map((n) => `${n}\n`).join(''));
     core.setOutput('all-known', String(allKnown));
     if (note) core.setOutput('note', note);
-    const knownCount = matched.filter((failure) => failure.issues.length > 0).length;
-    const coveredBy = knownIssues.length > 0 ? ` (${knownIssues.map((n) => `#${n}`).join(', ')})` : '';
-    core.info(`${knownCount} of ${matched.length} failures match open issues${coveredBy}`);
+    core.info(summary);
 }
 
 type DedupeAnswer = { issues?: unknown; tests?: unknown };
@@ -204,7 +208,11 @@ export function signaturesToRecord(
     const newlyNamedIssues = (Array.isArray(answer?.issues) ? answer.issues : [])
         .map(Number)
         .filter((issueNumber) => !knownIssues.has(issueNumber));
-    const canFallBackToNewIssue = newlyNamedIssues.every((issueNumber) => testsByIssue.has(issueNumber));
+    const failingTests = new Set(failures.map((failure) => failure.test));
+    // A name the report doesn't have means the check misnamed a test, which would then land on the new issue
+    const namesAreExact = [...testsByIssue.values()].flat().every((name) => failingTests.has(name));
+    const canFallBackToNewIssue =
+        namesAreExact && newlyNamedIssues.every((issueNumber) => testsByIssue.has(issueNumber));
     const fallbackIssue = canFallBackToNewIssue ? newIssueNumber : undefined;
 
     const signaturesByIssue = new Map<number, string[]>();

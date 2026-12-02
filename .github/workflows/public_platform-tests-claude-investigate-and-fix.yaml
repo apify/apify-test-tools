@@ -247,20 +247,21 @@ jobs:
                       echo "::warning::The check matched the failure to $dropped_refs, which aren't open issues"
                       uncovered="${uncovered:+$uncovered }Also what the check matched to $dropped_refs, which aren't open issues."
                   fi
-                  refs=$(jq -r 'map("#\(.)") | join(", ")' <<< "$issues")
-
                   if [ "$(jq length <<< "$issues")" -gt 0 ]; then
                       jq -r '.[]' <<< "$issues" >> "$GITHUB_WORKSPACE/duplicate-of.txt"
                   fi
-                  if [ "$(jq length <<< "$issues")" -gt 0 ] && [ -z "$(tr -d '[:space:]' <<< "$uncovered")" ]; then
+                  # Includes the issues the signatures matched, which the check may leave out of its answer. The file
+                  # is missing when no issue covers anything, which would otherwise fail the step and skip the
+                  # investigation.
+                  covering_refs=$(jq -Rrn '[inputs | tonumber? ] | unique | map("#\(.)") | join(", ")' "$GITHUB_WORKSPACE/duplicate-of.txt" 2> /dev/null || true)
+                  if [ -n "$covering_refs" ] && [ -z "$(tr -d '[:space:]' <<< "$uncovered")" ]; then
                       echo "all-duplicates=true" >> "$GITHUB_OUTPUT"
-                      echo "Open issues $refs already cover the failure, skipping the investigation"
+                      echo "Open issues $covering_refs already cover the failure, skipping the investigation"
                       exit 0
                   fi
 
                   echo "all-duplicates=false" >> "$GITHUB_OUTPUT"
-                  echo "Covered by: ${refs:-none}. Not covered: $uncovered"
-                  covering_refs=$(jq -Rrn '[inputs | tonumber? ] | unique | map("#\(.)") | join(", ")' "$GITHUB_WORKSPACE/duplicate-of.txt" 2> /dev/null)
+                  echo "Covered by: ${covering_refs:-none}. Not covered: $uncovered"
                   if [ -n "$covering_refs" ]; then
                       delimiter="EOF_$(openssl rand -hex 8)"
                       {

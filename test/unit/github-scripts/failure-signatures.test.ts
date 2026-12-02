@@ -29,6 +29,13 @@ describe('normalizeMessage', () => {
     });
 });
 
+it.each([
+    ['status', 'Request failed with status code 403', 'Request failed with status code 500'],
+    ['exit', 'Actor run failed with exit code 1', 'Actor run failed with exit code 137'],
+])('keeps %s codes, which tell failures apart', (_, first, second) => {
+    expect(normalizeMessage(first)).not.toBe(normalizeMessage(second));
+});
+
 describe('signatureOf', () => {
     it('is the same for one failure in different runs and differs per test', () => {
         const signature = signatureOf('test', 'Expected 5 items, got 3 in run abcdefghij1234567');
@@ -128,6 +135,7 @@ describe('matchFailures', () => {
             knownIssues: [1, 2],
             allKnown: true,
             note: undefined,
+            summary: '2 of 2 failures match open issues (#1, #2)',
         });
     });
 
@@ -141,9 +149,14 @@ describe('matchFailures', () => {
     });
 
     it('matches nothing on issues without signatures', () => {
-        const { knownIssues, allKnown, note } = matchFailures([detail], [{ number: 1, body: null }]);
+        const { knownIssues, allKnown, note, summary } = matchFailures([detail], [{ number: 1, body: null }]);
 
-        expect({ knownIssues, allKnown, note }).toStrictEqual({ knownIssues: [], allKnown: false, note: undefined });
+        expect({ knownIssues, allKnown, note, summary }).toStrictEqual({
+            knownIssues: [],
+            allKnown: false,
+            note: undefined,
+            summary: '0 of 1 failures match open issues',
+        });
     });
 });
 
@@ -167,6 +180,12 @@ describe('signaturesToRecord', () => {
         expect(signaturesToRecord(unmatched(detail, search), answer, 3)).toStrictEqual(new Map());
     });
 
+    it('records nothing on the new issue when the check misnames a test', () => {
+        const answer = { issues: [1], tests: { '1': ['Detail'] } };
+
+        expect(signaturesToRecord(unmatched(detail, search), answer, 3)).toStrictEqual(new Map());
+    });
+
     it('still falls back to the new issue when the check also names an already matched issue', () => {
         const failures = [{ ...detail, issues: [1] }, ...unmatched(search)];
 
@@ -185,7 +204,9 @@ describe('signaturesToRecord', () => {
     it('ignores issue numbers in the answer that are not positive integers', () => {
         const answer = { issues: [], tests: { '-4': ['detail'], abc: ['search'] } };
 
-        expect(signaturesToRecord(unmatched(detail, search), answer)).toStrictEqual(new Map());
+        expect(signaturesToRecord(unmatched(detail, search), answer, 3)).toStrictEqual(
+            new Map([[3, [detail.signature, search.signature]]]),
+        );
     });
 
     it('records nothing for errors outside the tests when several failed at once', () => {

@@ -1,5 +1,4 @@
 {
     "$schema": "https://unpkg.com/knip@5/schema.json",
-    "entry": ["index.ts", "lib/ad-hoc.ts"],
-    "ignoreDependencies": ["apify-test-tools-oldest", "apify-test-tools-0-9-0"]
+    "entry": ["index.ts", "lib/ad-hoc.ts"]
 }

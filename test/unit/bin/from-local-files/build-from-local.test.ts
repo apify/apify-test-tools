@@ -194,7 +194,7 @@ describe('build-from-local helpers', () => {
                 const actorConfig: ActorConfig = {
                     actorFullName: 'owner/actor',
                     folder: new ExistingDir('actors/owner_actor'),
-                    tokenEnvVar: 'APIFY_TOKEN',
+                    buildTokenEnvVar: 'APIFY_TOKEN',
                     testTokenEnvVar: 'APIFY_TOKEN',
                     actorJson: {
                         file: new ExistingFile('actors/owner_actor/.actor/actor.json'),
@@ -268,7 +268,7 @@ describe('build-from-local helpers', () => {
                         {
                             actorFullName: 'owner/actor',
                             folder: new ExistingDir('actors/owner_actor'),
-                            tokenEnvVar: 'APIFY_TOKEN_OWNER',
+                            buildTokenEnvVar: 'APIFY_TOKEN_OWNER',
                             testTokenEnvVar: 'APIFY_TOKEN_OWNER',
                             actorJson: {
                                 file: new ExistingFile('actors/owner_actor/.actor/actor.json'),

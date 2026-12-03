@@ -128,6 +128,11 @@ const typeCheckInIsolation = async (filename: string, source: string) => {
 
 export interface DefineActorOptions {
     source: ActorSource;
+    /**
+     * The Apify token the Actor is built and run with; it lives under that token's account. Usually an environment
+     * variable: when it's `undefined`, the Actor's tests fail and the rest of the file still runs.
+     */
+    token: string | undefined;
     /** Default memory of the Actor's runs, in MB. */
     memory?: number;
     /** Set as secret environment variables of the build. */
@@ -148,14 +153,20 @@ export interface DefinedActor extends DefineActorOptions {
 
 /**
  * Defines an Actor for `testActor` by its source. It is built from that source on first use, as version `0.98` of
- * the Actor `name` under the account of `TESTER_APIFY_TOKEN`, which is created if it doesn't exist and kept
- * afterwards so its runs stay in the Console.
+ * the Actor `name` under the account of `token`, which is created if it doesn't exist and kept afterwards so its
+ * runs stay in the Console.
  */
 export const defineActor = (name: string, options: DefineActorOptions): DefinedActor => ({ name, ...options });
 
+export const tokenOf = (actor: DefinedActor): string => {
+    if (!actor.token) throw new Error(`The ad-hoc Actor "${actor.name}" was defined without a token.`);
+    return actor.token;
+};
+
 const builds = new Map<string, Promise<BuildData>>();
 
-const build = async (actor: DefinedActor, token: string): Promise<BuildData> => {
+const build = async (actor: DefinedActor): Promise<BuildData> => {
+    const token = tokenOf(actor);
     const client = new ApifyClient({ token });
     const zip = await actor.source.zip();
 
@@ -187,12 +198,11 @@ const build = async (actor: DefinedActor, token: string): Promise<BuildData> => 
  * Builds the ad-hoc Actor, once per process however many tests ask. `testActor` calls this on the first `run`;
  * call it directly to reach the Actor before that, e.g. to set its pricing in `beforeAll`.
  */
-export const buildActor = async (actor: DefinedActor, token = process.env.TESTER_APIFY_TOKEN): Promise<BuildData> => {
-    if (!token) throw new Error(`Building the Actor "${actor.name}" needs TESTER_APIFY_TOKEN`);
+export const buildActor = async (actor: DefinedActor): Promise<BuildData> => {
     let started = builds.get(actor.name);
     if (!started) {
         // A failed build isn't kept, so a retried test builds again.
-        started = build(actor, token).catch((error: unknown) => {
+        started = build(actor).catch((error: unknown) => {
             builds.delete(actor.name);
             throw error;
         });
@@ -202,12 +212,12 @@ export const buildActor = async (actor: DefinedActor, token = process.env.TESTER
 };
 
 /** Deletes the ad-hoc Actor's builds and source zips older than `BUILD_RETENTION_DAYS`. Recent ones stay for comparing runs. */
-export const pruneBuilds = async (actor: DefinedActor, token = process.env.TESTER_APIFY_TOKEN): Promise<void> => {
+export const pruneBuilds = async (actor: DefinedActor): Promise<void> => {
     // Absent when no test ran the Actor or its build failed; either way there is nothing new to weigh against.
     const started = builds.get(actor.name);
-    if (!token || !started) return;
+    if (!started) return;
     const { actorFullName } = await started;
-    const builder = ApifyBuilder.fromToken(token, actorFullName);
+    const builder = ApifyBuilder.fromToken(tokenOf(actor), actorFullName);
     await builder.deleteOldBuilds({ dryRun: false, daysBack: BUILD_RETENTION_DAYS });
     await builder.deleteOldSourceZips({ dryRun: false, daysBack: BUILD_RETENTION_DAYS });
 };

@@ -1,4 +1,4 @@
-import type { Actor, ActorCallOptions, ActorRun, ActorRunListItem, ActorStandby, Task } from 'apify-client';
+import type { Actor, ActorCallOptions, ActorRun, ActorRunListItem } from 'apify-client';
 import { ApifyClient } from 'apify-client';
 import type { SuiteFactory, TestContext, TestFunction } from 'vitest';
 import { afterAll, describe as vitestDescribe, ExpectStatic, test as vitestTest } from 'vitest';
@@ -11,8 +11,10 @@ import {
     removeLocalRuns,
     runActorLocally,
     runOptionsOf,
+    tokenOf,
 } from './ad-hoc-actor.js';
 import {
+    ACTOR_FULL_NAME_REGEX,
     DATASET_SYNC_DELAY_MS,
     DEFAULT_TEST_ACTOR_TIMEOUT_SECS,
     DEFAULT_TEST_RUN_DURATION_MS,
@@ -37,16 +39,35 @@ try {
     throw new Error(`Failed to parse actor builds: ${err}`);
 }
 
-const config = actorBuilds.reduce<Map<string, ActorBuild>>((map, cfg) => {
-    map.set(cfg.actorFullName, cfg);
-    map.set(cfg.actorRawId, cfg);
-    return map;
-}, new Map<string, ActorBuild>());
+const config = new Map(actorBuilds.map((build) => [build.actorFullName, build]));
 
 export { ExpectStatic };
 
-const { TESTER_APIFY_TOKEN } = process.env;
-const apifyClient = new ApifyClient({ token: TESTER_APIFY_TOKEN });
+const apifyClients = new Map<string, ApifyClient>();
+
+/**
+ * The client an Actor's tests run with: the token in the env var listed with the Actor in `ACTOR_BUILDS`, which `test`
+ * takes from `testTokenEnvVar` in `apify-test-tools.config.json`. It throws inside the test, so an Actor without its
+ * token fails only its own tests, and the other Actors' tests still run.
+ */
+const getApifyClient = (actorFullName: string): ApifyClient => {
+    const testTokenEnvVar = config.get(actorFullName)?.testTokenEnvVar;
+    if (!testTokenEnvVar) {
+        throw new Error(
+            `ACTOR_BUILDS names no testTokenEnvVar for Actor "${actorFullName}", so its tests have no token to run with.`,
+        );
+    }
+    const token = process.env[testTokenEnvVar];
+    if (!token) {
+        throw new Error(`${testTokenEnvVar} is not set. The tests of Actor "${actorFullName}" need it.`);
+    }
+    return clientWithToken(token);
+};
+
+const clientWithToken = (token: string): ApifyClient => {
+    if (!apifyClients.has(token)) apifyClients.set(token, new ApifyClient({ token }));
+    return apifyClients.get(token)!;
+};
 
 const DEFAULT_TEST_OPTIONS: ActorTestOptions = {
     // we want to run tests concurrently
@@ -57,26 +78,36 @@ const DEFAULT_TEST_OPTIONS: ActorTestOptions = {
 };
 
 /**
- * Platform tests need `TESTER_APIFY_TOKEN` to talk to the platform, so without it we skip them altogether.
+ * Platform tests only run on the Actors listed in `ACTOR_BUILDS`, so without any we skip them altogether. A plain
+ * `npm test` stays unaffected.
  */
 export const describe = (name: string, fn?: SuiteFactory<object>, options: ActorTestOptions = DEFAULT_TEST_OPTIONS) => {
-    vitestDescribe.runIf(!!TESTER_APIFY_TOKEN)(name, options, fn);
+    vitestDescribe.runIf(actorBuilds.length > 0)(name, options, fn);
 };
 
 /**
  * Registers a vitest test for an Actor given by ID, which only runs when the Actor is listed in `ACTOR_BUILDS`:
  * against the build listed with it, or its default build without one.
  * `body` gets the test context with the soft `expect` and the full test name.
+ *
+ * @throws when `actorFullName` isn't a full name, so its test file fails to load: a test naming its Actor by another ID
+ * would never match `ACTOR_BUILDS` and would be skipped without a word.
  */
 const defineActorTest = (
-    actorId: string,
+    actorFullName: string,
     testName: string,
     testOptions: ActorTestOptions | undefined,
     body: (context: TestContext, name: string) => Promise<void>,
 ) => {
+    if (!ACTOR_FULL_NAME_REGEX.test(actorFullName)) {
+        throw new Error(
+            `Test "${testName}" names its Actor "${actorFullName}", which is not a full name. Name the Actor ` +
+                'as owner/name, e.g. "apify/web-scraper".',
+        );
+    }
     const options = { ...DEFAULT_TEST_OPTIONS, ...testOptions };
-    const name = `${actorId}: ${testName}`;
-    vitestTest.runIf(config.has(actorId))(name, options, async (context) => {
+    const name = `${actorFullName}: ${testName}`;
+    vitestTest.runIf(config.has(actorFullName))(name, options, async (context) => {
         await body({ ...context, expect: extendExpect(context.expect) }, name);
     });
 };
@@ -100,47 +131,60 @@ export interface StartAdHocRun<T> {
 }
 
 /**
- * @param actor - The Actor's raw platform ID, its full name (`owner/name`, e.g. `"apify/web-scraper"`), or an Actor
- * from `defineActor`. Such an ad-hoc Actor always runs: it is built from its source on the first `run`, and its builds
- * and uploaded sources older than three days are deleted after the file's tests.
+ * `fn` gets `run`, which starts the Actor, and `apifyClient`, the client with the token the Actor's tests run with,
+ * e.g. to read storages the run left elsewhere.
+ *
+ * @param actor - The Actor's full name, `owner/name`, e.g. `"apify/web-scraper"`, or an Actor from `defineActor`.
+ * Such an ad-hoc Actor always runs: it is built from its source on the first `run`, and its builds and uploaded
+ * sources older than three days are deleted after the file's tests.
  */
 export function testActor<T>(
     actor: DefinedActor,
     testName: string,
-    fn: TestFunction<{ run: StartAdHocRun<T> }>,
+    fn: TestFunction<{ run: StartAdHocRun<T>; apifyClient: ApifyClient }>,
     testOptions?: ActorTestOptions,
 ): void;
 export function testActor<T>(
     actor: string,
     testName: string,
-    fn: TestFunction<{ run: StartRun<T> }>,
+    fn: TestFunction<{ run: StartRun<T>; apifyClient: ApifyClient }>,
     testOptions?: ActorTestOptions,
 ): void;
 export function testActor<T>(
     actor: string | DefinedActor,
     testName: string,
-    fn: TestFunction<{ run: StartRun<T> }> | TestFunction<{ run: StartAdHocRun<T> }>,
+    fn:
+        | TestFunction<{ run: StartRun<T>; apifyClient: ApifyClient }>
+        | TestFunction<{ run: StartAdHocRun<T>; apifyClient: ApifyClient }>,
     testOptions?: ActorTestOptions,
 ): void {
     if (typeof actor === 'string') {
         defineActorTest(actor, testName, testOptions, async (context) => {
+            const apifyClient = getApifyClient(actor);
             const build = config.get(actor);
-            const run = createStartRunFn<T>(context, async () => ({ actorId: actor, build }));
-            await (fn as TestFunction<{ run: StartRun<T> }>)({ ...context, run });
+            const run = createStartRunFn<T>(apifyClient, context, async () => ({ actorId: actor, build }));
+            await (fn as TestFunction<{ run: StartRun<T>; apifyClient: ApifyClient }>)({
+                ...context,
+                apifyClient,
+                run,
+            });
         });
         return;
     }
 
     if (!cleanedAfterFile.has(actor.name)) {
         cleanedAfterFile.add(actor.name);
+        // Listing and deleting builds takes longer than vitest's default hook timeout.
         afterAll(async () => {
             await pruneBuilds(actor);
             await removeLocalRuns(actor);
-        });
+        }, 5 * 60_000);
     }
     vitestTest(`${actor.name}: ${testName}`, { ...DEFAULT_TEST_OPTIONS, ...testOptions }, async (context) => {
-        const platformRun = (build: (actor: DefinedActor) => Promise<ActorBuild>) =>
+        const apifyClient = clientWithToken(tokenOf(actor));
+        const platformRun = (build: (actor: DefinedActor) => Promise<ActorBuild & { actorRawId: string }>) =>
             createStartRunFn<T>(
+                apifyClient,
                 context,
                 async () => {
                     const actorBuild = await build(actor);
@@ -167,45 +211,39 @@ export function testActor<T>(
             }
             return localRunsOn === 'machine' ? runLocal(options) : runLocalOnPlatform(options);
         }) as StartAdHocRun<T>;
-        await (fn as TestFunction<{ run: StartAdHocRun<T> }>)({
+        await (fn as TestFunction<{ run: StartAdHocRun<T>; apifyClient: ApifyClient }>)({
             ...context,
             expect: extendExpect(context.expect),
+            apifyClient,
             run,
         });
     });
 }
 
 /**
- * This wrapper creates a new task with specific `build` of the standby actor and provides
- * `callStandby` function, which calls the task's `standbyUrl`.
+ * Tests an Actor's server interface directly. A build listed in `ACTOR_BUILDS` is targeted with the X-Actor-Build
+ * header, otherwise the platform serves the Actor's configured server interface build.
  *
- * Using task is just current shortcoming of standby feature but ideally we would use Actor directly
- *
- * @param actorId - The actor's raw platform ID or its full name (`owner/name`, e.g. `"apify/web-scraper"`).
+ * @param actorFullName - The Actor's full name, `owner/name`, e.g. `"apify/web-scraper"`.
  */
-// eslint-disable-next-line @typescript-eslint/no-explicit-any
-export const testStandbyActor = <I = any, O = any>(
-    actorId: string,
+export const testServerInterfaceActor = (
+    actorFullName: string,
     testName: string,
-    fn: TestFunction<{ callStandby: ReturnType<typeof createStartStandbyFn<I, O>> }>,
+    fn: TestFunction<{ fetchServer: ReturnType<typeof createFetchServerFn>; apifyClient: ApifyClient }>,
     testOptions?: ActorTestOptions,
 ) => {
-    defineActorTest(actorId, testName, testOptions, async (context, name) => {
-        const standbyTask = await createStandbyTask(actorId, config.get(actorId)?.buildNumber);
-
-        // NOTE: we wrap `fn` in try/finally so cleanup (deleting the task) always runs afterwards
-        try {
-            await fn({ ...context, callStandby: createStartStandbyFn(standbyTask, context, name) });
-        } finally {
-            const { taskId } = standbyTask;
-            // we want to delete the task at the end of the test
-            await apifyClient
-                .task(taskId)
-                .delete()
-                .catch((error) => {
-                    console.error(`Failed to delete standby task "${taskId}": ${error}`);
-                });
-        }
+    defineActorTest(actorFullName, testName, testOptions, async (context) => {
+        const apifyClient = getApifyClient(actorFullName);
+        const serverInterface = await getServerInterface(
+            apifyClient,
+            actorFullName,
+            config.get(actorFullName)?.buildNumber,
+        );
+        await fn({
+            ...context,
+            fetchServer: createFetchServerFn({ ...serverInterface, apifyClient }),
+            apifyClient,
+        });
     });
 };
 
@@ -222,118 +260,53 @@ export const testTestActor = <T>(testName: string, fn: TestFunction<{ run: Start
     });
 };
 
-export const it = testActor;
-
 /**
- * Creates a function that accepts input for a standby actor and sends a request containing the input
- * to the task's standby url.
+ * `fetch` for the Actor's server interface: `path` is resolved against its URL, e.g. `/search?q=shoes`, and `init` is
+ * `fetch`'s own. By default it authenticates with the Actor's test token and selects the build under test, the one
+ * `ACTOR_BUILDS` lists, with `X-Actor-Build` (none on the default build). `init` can set either header itself.
  */
-const createStartStandbyFn = <I, O>(standbyTask: StandbyTask, { annotate }: TestContext, testName: string) => {
-    const { standbyUrl, taskId } = standbyTask;
-    const annotatedRuns = new Set<string>();
-
-    // We annotate all the runs of the task, though it will be only one run
-    // for most of the tests. To avoid annotating the same run multiple times
-    // (in case the test calls the standby more than once), we use `annotatedRuns`
-    // set to keep track of which runs have already been annotated.
-    const annotateStandbyRuns = async () => {
-        const runs = (await apifyClient.task(taskId).runs().list()).items;
-        for (const run of runs) {
-            if (!annotatedRuns.has(run.id)) {
-                const runLink = generateRunLink(run);
-                await annotate(`${testName} - ${runLink}`, 'run_link');
-            }
-            annotatedRuns.add(run.id);
+const createFetchServerFn = ({ url, build, apifyClient }: ServerInterface & { apifyClient: ApifyClient }) => {
+    return async (path = '/', init: RequestInit = {}): Promise<Response> => {
+        const target = new URL(url.replace(/\/+$/, '') + (path.startsWith('/') ? path : `/${path}`));
+        const headers = new Headers(init.headers);
+        if (!headers.has('Authorization')) {
+            headers.set('Authorization', `Bearer ${apifyClient.token}`);
         }
-    };
-
-    return async ({
-        input,
-        path = '',
-        headers = {},
-    }: Pick<RunOptions<I>, 'input'> & { path?: string; headers?: Record<string, string> }) => {
-        const response = await fetch(standbyUrl + path, {
-            headers: {
-                ...headers,
-                Authorization: `Bearer ${apifyClient.token}`,
-            },
-            method: 'POST',
-            body: JSON.stringify(input),
-        });
-
-        await annotateStandbyRuns();
-
-        const data = (await response.json()) as O;
-        return {
-            data,
-            status: response.status,
-            headers: response.headers,
-        };
+        if (build !== undefined && !headers.has('X-Actor-Build')) {
+            headers.set('X-Actor-Build', build);
+        }
+        return fetch(target, { ...init, headers });
     };
 };
 
-interface StandbyTask {
-    standbyUrl: string;
-    taskId: string;
+interface ServerInterface {
+    url: string;
+    build?: string;
 }
 
 /**
- * Creates a task with specific `build` - either `buildNumber` or default.
- *
- * @throws if actor doesn't exist or it doesn't support standby mode.
+ * Resolves the Actor's server interface URL, and the build from `ACTOR_BUILDS` to target with `X-Actor-Build`. Without
+ * one, the tests run on the Actor's default build, so no header is sent and the platform serves its configured server
+ * interface build. The platform API still calls the server interface standby (`standbyUrl`, `actorStandby`).
+ * That keeps default-build runs working for testers without write access to the Actor.
  */
-const createStandbyTask = async (actorId: string, buildNumber?: string): Promise<StandbyTask> => {
-    const actor = apifyClient.actor(actorId);
-
-    const actorInfo = (await actor.get()) as Actor & { standbyUrl?: string };
+const getServerInterface = async (
+    apifyClient: ApifyClient,
+    actorFullName: string,
+    buildNumber?: string,
+): Promise<ServerInterface> => {
+    const actorInfo = (await apifyClient.actor(actorFullName).get()) as (Actor & { standbyUrl?: string }) | undefined;
     if (!actorInfo) {
-        throw new Error(`Actor "${actorId}" not found`);
+        throw new Error(`Actor "${actorFullName}" not found`);
     }
-
     if (!actorInfo.standbyUrl) {
-        throw new Error(`Actor "${actorId}" doesn't support standby mode`);
+        throw new Error(`Actor "${actorFullName}" doesn't have a server interface`);
     }
 
-    if (!actorInfo.actorStandby) {
-        throw new Error(`Actor "${actorId} doesn't contain actorStandby options`);
-    }
-    const { isEnabled, ...defaultActorStandby } = actorInfo.actorStandby;
-    delete defaultActorStandby.disableStandbyFieldsOverride;
-
-    const build = buildNumber ?? defaultActorStandby.build;
-
-    const actorStandbyOptions: ActorStandby = {
-        ...defaultActorStandby,
-        build,
+    return {
+        url: actorInfo.standbyUrl,
+        build: buildNumber,
     };
-
-    try {
-        const title = `Test task - ${build}`.slice(0, 62);
-        const randomValueLength = 15;
-        // we try to create unique task name containing only `a-z0-9-` characters and at most 63 characters long
-        const randomValue = Math.random().toString(10).slice(2).padEnd(randomValueLength, '0');
-        const name = `test-${randomValue.slice(0, randomValueLength)}`;
-        const newTask = (await apifyClient.tasks().create({
-            actId: actorId,
-            actorStandby: actorStandbyOptions,
-            description: `Task for testing standby version ${build} of actor "${actorId}"`,
-            title,
-            name,
-        })) as Task & { standbyUrl?: string };
-
-        const { id, standbyUrl } = newTask;
-
-        if (!standbyUrl) {
-            throw new Error(`Task "${id} doesn't contain standbyUrl property`);
-        }
-
-        return {
-            standbyUrl,
-            taskId: id,
-        };
-    } catch (error) {
-        throw new Error(`Failed to create task: ${error}`);
-    }
 };
 
 /**
@@ -341,6 +314,7 @@ const createStandbyTask = async (actorId: string, buildNumber?: string): Promise
  * reuses a run with `runId`.
  */
 const createStartRunFn = <T>(
+    apifyClient: ApifyClient,
     testContext: TestContext,
     resolveActor: () => Promise<{ actorId: string; build?: ActorBuild; options?: ActorCallOptions }>,
     syncDelayMs = DATASET_SYNC_DELAY_MS,
@@ -386,7 +360,7 @@ const createStartRunFn = <T>(
         task.meta = {
             runId: run.id,
             runLink,
-            actorId: actorConfig?.actorFullName ?? actorId,
+            actorFullName: actorConfig?.actorFullName ?? actorId,
         };
 
         // waiting for dataset and statistics to sync, the Apify platform is only eventually consistent.
@@ -402,4 +376,4 @@ const generateRunLink = (run: ActorRun | ActorRunListItem): string => {
 
 /** Used for unit testing */
 // eslint-disable-next-line no-underscore-dangle
-export const _private = { createStartRunFn } as const;
+export const _private = { createStartRunFn, createFetchServerFn, getServerInterface } as const;

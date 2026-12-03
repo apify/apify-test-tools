@@ -97,14 +97,17 @@ describe('LocalRunResult', () => {
         return new LocalRunResult('SUCCEEDED', 0, 1, '', storageDir);
     };
 
-    it('reads the statistics of the crawler that replaced the first one, and records with their content type', async () => {
+    it('sums the statistics of every crawler, and reads records with their content type', async () => {
         const result = await resultWith({
             OUTPUT: '{"done":true}',
             CRAWLEE_CRAWLER_STATISTICS_0: '{"requestsFinished":1}',
             CRAWLEE_CRAWLER_STATISTICS_1: '{"requestsFinished":2}',
         });
 
-        expect(await result.getStatistics()).toStrictEqual({ requestsFinished: 2 });
+        expect(await result.getStatistics()).toMatchObject({
+            keys: ['CRAWLEE_CRAWLER_STATISTICS_0', 'CRAWLEE_CRAWLER_STATISTICS_1'],
+            requestsFinished: 3,
+        });
         expect(await result.listKeys()).toStrictEqual([
             'CRAWLEE_CRAWLER_STATISTICS_0',
             'CRAWLEE_CRAWLER_STATISTICS_1',
@@ -124,7 +127,10 @@ describe('LocalRunResult', () => {
         await writeFile(path.join(store, 'shot.png'), Buffer.from([9]));
         const result = new LocalRunResult('SUCCEEDED', 0, 1, '', storageDir);
 
-        expect(await result.getStatistics()).toStrictEqual({ requestsFinished: 4 });
+        expect(await result.getStatistics()).toMatchObject({
+            keys: ['SDK_CRAWLER_STATISTICS_0.json'],
+            requestsFinished: 4,
+        });
         expect(await result.listKeys()).toStrictEqual(['SDK_CRAWLER_STATISTICS_0.json', 'shot.png']);
         expect(await result.getRecord('shot.png')).toStrictEqual({
             value: Buffer.from([9]),

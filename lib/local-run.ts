@@ -8,9 +8,11 @@ import { promisify } from 'node:util';
 import { FileSystemDatasetClient, FileSystemKeyValueStoreClient } from '@crawlee/fs-storage-native';
 
 import type { ActorSource } from '../bin/from-local-files/actor-source.js';
+import { STATISTICS_KEY_PREFIXES } from './consts.js';
 import { ADOPT_BARE_FILES, plainEnv } from './local-launcher.js';
-import { pickStatisticsKey, type RunOutcome } from './run-test-result.js';
-import type { Dataset, SdkCrawlerStatistics } from './types.js';
+import { MissingStatisticsError } from './missing-statistics-error.js';
+import { type RunOutcome, sumStatistics } from './run-test-result.js';
+import type { CrawlerStatistics, CrawlerStatisticsRecord, Dataset } from './types.js';
 
 const execFileAsync = promisify(execFile);
 
@@ -148,9 +150,21 @@ export class LocalRunResult implements RunOutcome {
         }
     };
 
-    getStatistics = async (): Promise<SdkCrawlerStatistics | undefined> => {
-        const key = pickStatisticsKey(await this.listKeys());
-        return key === undefined ? undefined : (await this.getRecord<SdkCrawlerStatistics>(key))?.value;
+    /** Like `RunTestResult.getStatistics`. A Crawlee 3 store names its records `<key>.json`, which the prefixes still match. */
+    getStatistics = async (keys?: string | string[]): Promise<CrawlerStatistics | undefined> => {
+        const wanted =
+            keys === undefined
+                ? (await this.listKeys())
+                      .filter((key) => STATISTICS_KEY_PREFIXES.some((prefix) => key.startsWith(prefix)))
+                      .sort()
+                : [keys].flat();
+        if (wanted.length === 0) return undefined;
+        const records = await Promise.all(
+            wanted.map(async (key) => ({ key, record: (await this.getRecord<CrawlerStatisticsRecord>(key))?.value })),
+        );
+        const missing = records.filter(({ record }) => !record).map(({ key }) => key);
+        if (missing.length > 0) throw new MissingStatisticsError(missing);
+        return sumStatistics(records as { key: string; record: CrawlerStatisticsRecord }[]);
     };
 
     /** Keys of the default key-value store. */

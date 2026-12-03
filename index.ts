@@ -1,4 +1,4 @@
-export { describe, testActor, testStandbyActor, ExpectStatic } from './lib/lib.js';
+export { describe, testActor, testServerInterfaceActor, ExpectStatic } from './lib/lib.js';
 export { type RunOutcome, RunTestResult } from './lib/run-test-result.js';
 export type { LocalRunResult } from './lib/local-run.js';
 export type { Runtime } from './lib/types.js';

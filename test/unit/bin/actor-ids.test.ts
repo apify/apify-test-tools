@@ -1,47 +1,51 @@
-import { describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 
-import { withActorIds } from '../../../bin/actor-ids.js';
+import { withTestTokens } from '../../../bin/actor-ids.js';
+import { logger } from '../../../bin/logger.js';
 
-type Client = NonNullable<Parameters<typeof withActorIds>[1]>;
+const testTokenEnvVars = new Map([
+    ['owner/a', 'APIFY_TOKEN_OWNER'],
+    ['partner/p', 'APIFY_TOKEN_PARTNER'],
+]);
+const env = { APIFY_TOKEN_OWNER: 'owner-token', APIFY_TOKEN_PARTNER: 'partner-token' };
 
-/** A client that knows one Actor, by its full name and by its raw ID, as the API does */
-const fakeClient = () => {
-    const known = { id: 'rawA', username: 'owner', name: 'a' };
-    const actor = vi.fn((actorId: string) => ({
-        get: async () => (actorId === 'owner/a' || actorId === 'rawA' ? known : undefined),
-    }));
-    return { actor } as unknown as Client & { actor: typeof actor };
-};
+const warnings = () => vi.spyOn(logger, 'warn').mockImplementation(() => undefined);
 
-describe('withActorIds', () => {
-    it('adds the raw ID to an Actor listed by full name, as get-actor-configs lists them', async () => {
-        expect(await withActorIds([{ actorFullName: 'owner/a' }], fakeClient())).toEqual([
-            { actorFullName: 'owner/a', actorRawId: 'rawA' },
+afterEach(() => {
+    vi.restoreAllMocks();
+});
+
+describe('withTestTokens', () => {
+    it("adds each Actor's test token, as get-actor-configs lists them", () => {
+        expect(
+            withTestTokens([{ actorFullName: 'owner/a' }, { actorFullName: 'partner/p' }], { testTokenEnvVars, env }),
+        ).toEqual([
+            { actorFullName: 'owner/a', testTokenEnvVar: 'APIFY_TOKEN_OWNER' },
+            { actorFullName: 'partner/p', testTokenEnvVar: 'APIFY_TOKEN_PARTNER' },
         ]);
     });
 
-    it('adds the full name to an Actor listed by raw ID', async () => {
-        const build = { actorRawId: 'rawA', buildId: 'b1', buildNumber: '0.99.1' };
-        expect(await withActorIds([build], fakeClient())).toEqual([{ ...build, actorFullName: 'owner/a' }]);
+    it('keeps the build of an Actor', () => {
+        const build = { actorFullName: 'owner/a', buildId: 'b1', buildNumber: '0.99.1' };
+        expect(withTestTokens([build], { testTokenEnvVars, env })).toEqual([
+            { ...build, testTokenEnvVar: 'APIFY_TOKEN_OWNER' },
+        ]);
     });
 
-    it('keeps the IDs of a build and does not look them up', async () => {
-        const client = fakeClient();
-        const build = { actorFullName: 'owner/a', buildId: 'b1', actorRawId: 'raw1', buildNumber: '0.99.1' };
-        expect(await withActorIds([build], client)).toEqual([build]);
-        expect(client.actor).not.toHaveBeenCalled();
-    });
-
-    it('keeps an Actor the token cannot see as listed, instead of failing the run', async () => {
-        const targets = [
-            { actorFullName: 'owner/missing' },
-            { actorRawId: 'rawMissing' },
-            { actorFullName: 'owner/a' },
-        ];
-        expect(await withActorIds(targets, fakeClient())).toEqual([
-            { actorFullName: 'owner/missing' },
-            { actorRawId: 'rawMissing' },
-            { actorFullName: 'owner/a', actorRawId: 'rawA' },
+    it('passes on an Actor without a token in the config or an unset one with a warning, so only its tests fail', () => {
+        const warn = warnings();
+        const result = withTestTokens(
+            [{ actorFullName: 'stranger/x' }, { actorFullName: 'partner/p' }, { actorFullName: 'owner/a' }],
+            { testTokenEnvVars, env: { APIFY_TOKEN_OWNER: 'owner-token' } },
+        );
+        expect(result).toEqual([
+            { actorFullName: 'stranger/x' },
+            { actorFullName: 'partner/p', testTokenEnvVar: 'APIFY_TOKEN_PARTNER' },
+            { actorFullName: 'owner/a', testTokenEnvVar: 'APIFY_TOKEN_OWNER' },
+        ]);
+        expect(warn.mock.calls.map(([message]) => message)).toEqual([
+            'Actor stranger/x is not in apify-test-tools.config.json, so its tests will fail.',
+            'APIFY_TOKEN_PARTNER is not set, so the tests of partner/p will fail.',
         ]);
     });
 });

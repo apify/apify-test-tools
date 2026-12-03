@@ -6,7 +6,7 @@ export type TestStatus = 'passed' | 'failed' | 'skipped';
 
 /** The Actor run a test started, as the lib records it on the test's `meta`. */
 export interface TestRun {
-    actorId: string;
+    actorFullName: string;
     runId: string;
     runLink: string;
 }
@@ -20,7 +20,7 @@ export interface TestCaseReport {
     durationMs: number | null;
     /** The first line of each failure, the rest (diffs, stack traces) is in the vitest output */
     failureMessages: string[];
-    /** Null for tests that didn't start a run: skipped ones, standby tests, or ones that failed before the run */
+    /** Null for tests that didn't start a run: skipped ones, server interface tests, or ones that failed before the run */
     run: TestRun | null;
 }
 
@@ -31,7 +31,7 @@ export interface TestCaseReport {
 export interface TestReport {
     /** What the document is, so `notify` and others can tell it from other outputs */
     kind: 'test-report';
-    version: 1;
+    version: 2;
     /** False if any test failed, or the run failed in a way no test accounts for (see `errors`) */
     success: boolean;
     summary: { total: number; passed: number; failed: number; skipped: number };
@@ -65,9 +65,10 @@ export interface VitestJsonReport {
 
 const firstLine = (text: string) => text.split('\n')[0];
 
-const toRun = (meta: Partial<TestRun> | undefined): TestRun | null => {
-    const { actorId, runId, runLink } = meta ?? {};
-    return actorId && runId && runLink ? { actorId, runId, runLink } : null;
+/** The run a test started, which the lib records on the test's `meta` */
+const toRun = ({ meta }: VitestAssertionResult): TestRun | null => {
+    const { runId, runLink, actorFullName } = meta ?? {};
+    return actorFullName && runId && runLink ? { actorFullName, runId, runLink } : null;
 };
 
 /**
@@ -96,7 +97,7 @@ export const toTestReport = (
                 status,
                 durationMs: assertion.duration != null ? Math.round(assertion.duration) : null,
                 failureMessages: (assertion.failureMessages ?? []).map(firstLine),
-                run: toRun(assertion.meta),
+                run: toRun(assertion),
             });
         }
     }
@@ -114,7 +115,7 @@ export const toTestReport = (
 
     return {
         kind: 'test-report',
-        version: 1,
+        version: 2,
         success: vitest.success && exitCode === 0 && summary.failed === 0 && errors.length === 0,
         summary,
         tests,
@@ -125,7 +126,7 @@ export const toTestReport = (
 /** The report of a run that left no vitest report behind, e.g. because vitest crashed or was killed. */
 export const failedRunReport = (error: string): TestReport => ({
     kind: 'test-report',
-    version: 1,
+    version: 2,
     success: false,
     summary: { total: 0, passed: 0, failed: 0, skipped: 0 },
     tests: [],
@@ -156,4 +157,33 @@ export const logTestReport = ({ summary, tests, errors }: TestReport) => {
     }
     logger.info();
     logger.info(totals);
+};
+
+/**
+ * Fails a report in which no test ran although Actors were given: a run that tested nothing must not pass, and it
+ * usually means the tests name the Actors differently or the glob selects none of their tests. An Actor none of whose
+ * tests ran only gets a warning, since an Actor may have no tests in the selected files. Each Actor is matched by its
+ * full name, as the lib names every test `<actorFullName>: <name>`.
+ */
+export const requireTestsToRun = (report: TestReport, actors: { actorFullName: string }[]): TestReport => {
+    if (actors.length === 0) return report;
+    const ran = report.tests.filter((test) => test.status !== 'skipped');
+    if (ran.length === 0) {
+        return {
+            ...report,
+            success: false,
+            errors: [
+                ...report.errors,
+                `No test ran, although ${actors.length} Actor(s) were given. For any set of given Actors, ` +
+                    'at least 1 test must be performed. Check that --test-files-glob selects their tests, and that ' +
+                    'the tests name them by their full name.',
+            ],
+        };
+    }
+    for (const { actorFullName } of actors) {
+        if (!ran.some((test) => test.name.includes(`${actorFullName}: `))) {
+            logger.warn(`[${actorFullName}]: None of its tests ran`);
+        }
+    }
+    return report;
 };

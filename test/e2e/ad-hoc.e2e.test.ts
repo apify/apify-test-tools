@@ -1,17 +1,9 @@
 import path from 'node:path';
 
-import { describe, vi } from 'vitest';
+import { describe } from 'vitest';
 
-// The lib reads the tester token when it's imported; the e2e suites get theirs under the sandbox's own name.
-vi.hoisted(() => {
-    process.env.TESTER_APIFY_TOKEN ??= process.env.E2E_TEST_APIFY_TOKEN_DBYPODOIHUZABNQTR;
-});
-
-// eslint-disable-next-line import/first
 import { buildActor, defineActor, testActor } from '../../index.js';
-// eslint-disable-next-line import/first
 import { ActorSource, inlineMain } from '../../lib/ad-hoc.js';
-// eslint-disable-next-line import/first
 import { projectRoot, token } from './helpers.js';
 
 // The Actor's code. Self-contained by contract: `inlineMain` type-checks it on its own.
@@ -26,6 +18,7 @@ describe.runIf(token)('ad-hoc Actor', () => {
         source: ActorSource.dirs(path.join(projectRoot, 'test/fixtures/ad-hoc-actor')).with(
             inlineMain(import.meta.filename, main),
         ),
+        token,
         syncDelayMs: 0,
     });
 

@@ -7,7 +7,8 @@ import { ExistingDir, ExistingFile, RelativeDir } from '../../../bin/utils/path/
 const actor = (actorFullName: string): ActorConfig => ({
     actorFullName,
     folder: new ExistingDir('.'),
-    tokenEnvVar: 'TOKEN',
+    buildTokenEnvVar: 'TOKEN',
+    testTokenEnvVar: 'TOKEN',
     actorJson: {
         // kind of a hack, but its not supposed to be read here
         file: new ExistingFile('package.json'),
@@ -31,6 +32,14 @@ describe('selectActors', () => {
 
     it('keeps only the actors listed in --actors', () => {
         expect(names(selectActors({ actors: ['owner/a', 'owner/c'], ignore: [] }, configs))).toStrictEqual([
+            'owner/a',
+            'owner/c',
+        ]);
+    });
+
+    it('selects an actor listed twice once, in config order', () => {
+        // build relies on this to build an Actor in both functionallyChangedActors and testChangedActors once
+        expect(names(selectActors({ actors: ['owner/c', 'owner/a', 'owner/c'], ignore: [] }, configs))).toStrictEqual([
             'owner/a',
             'owner/c',
         ]);

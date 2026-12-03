@@ -9,7 +9,7 @@ on:
                 default: ''
                 required: false
         # Every secret is optional. The ones this workflow reads are declared by name. The secrets that
-        # apify-test-tools.config.json names (e.g. each Actor's `tokenEnvVar`) differ per repo, so they
+        # apify-test-tools.config.json names (each Actor's `buildTokenEnvVar`) differ per repo, so they
         # come packed in CONFIG_SECRETS. See the Secrets section of docs/workflows.md.
         secrets:
             NPM_TOKEN:
@@ -22,7 +22,7 @@ on:
                 required: false
                 description: >-
                     JSON object of the secrets apify-test-tools.config.json names, secret name -> value.
-                    Today that is each Actor's `tokenEnvVar`. Passing `toJSON(secrets)` works too, only
+                    Today that is each Actor's `buildTokenEnvVar`. Passing `toJSON(secrets)` works too, only
                     the names the config declares are used.
 
 jobs:
@@ -52,17 +52,18 @@ jobs:
 
             # A release ships cosmetic changes too (README, input schema descriptions), so both lists are built,
             # into each Actor's default version: the one its default build tag points to, which users run.
-            # run-with-apify-tokens.mjs reads the token names from in apify-test-tools.config.json
+            # testChangedActors is left out: a change to platform tests alone needs no release.
+            # run-with-apify-tokens.mjs reads the build token names from apify-test-tools.config.json
             # and hands the build those secrets and nothing else, so the tokens stay in this one command instead of the whole job.
             # The library never sees secrets it doesn't need
             - name: Build the default versions
               # bash rather than the default shell, for pipefail
               shell: bash
               env:
-                  WORKFLOW_SECRETS: ${{ toJSON(secrets) }}
+                  CONFIG_SECRETS: ${{ secrets.CONFIG_SECRETS }}
               run: |
                   jq '{ actors: (.functionallyChangedActors + .cosmeticallyChangedActors) }' affected.json \
-                    | node "${{ steps.setup.outputs.scripts-path }}/run-with-apify-tokens.mjs" \
+                    | node "${{ steps.setup.outputs.scripts-path }}/run-with-apify-tokens.mjs" --tokens build \
                         apify-test-tools build --version-number default
 
             # Skips the announcement when the push brought no new commits, or when no channel is set
@@ -77,7 +78,7 @@ jobs:
 
             - name: Delete old builds
               env:
-                  WORKFLOW_SECRETS: ${{ toJSON(secrets) }}
+                  CONFIG_SECRETS: ${{ secrets.CONFIG_SECRETS }}
               run: |
-                  node "${{ steps.setup.outputs.scripts-path }}/run-with-apify-tokens.mjs" \
+                  node "${{ steps.setup.outputs.scripts-path }}/run-with-apify-tokens.mjs" --tokens build \
                     apify-test-tools delete-old-builds

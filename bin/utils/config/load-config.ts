@@ -3,7 +3,7 @@ import type { ActorConfig } from '../../types.js';
 import { safeReadJsonObjectFile } from '../json-file.js';
 import { ExistingFile, type RelativeDir } from '../path/repo-relative.js';
 import { readActorJson } from './actor-json.js';
-import { parseConfigFile, parseResolvedConfigFile } from './parser.js';
+import { parseConfigFile, parseRepoSettings, parseResolvedConfigFile, type RepoSettings } from './parser.js';
 import type { ResolvedActorConfig, ValidatedActorConfig } from './structures/base.js';
 
 export const CONFIG_FILE_NAME = 'apify-test-tools.config.json';
@@ -91,6 +91,7 @@ export const loadActorConfig = (entry: ValidatedActorConfig): ActorConfig => {
         actorFullName: entry.actorFullName,
         folder: entry.folder,
         tokenEnvVar: entry.tokenEnvVar,
+        testTokenEnvVar: entry.testTokenEnvVar,
         actorJson,
         dockerContextDir,
         contextPaths,
@@ -117,12 +118,22 @@ type PathlessConfig = Omit<ResolvedActorConfig, 'folder' | 'overrideActorContext
 export const readBaseConfigFile = async () => {
     const rawFileContents = await readConfigFileContents();
     return parseResolvedConfigFile(rawFileContents).map(
-        ({ actorFullName, tokenEnvVar }) =>
+        ({ actorFullName, tokenEnvVar, testTokenEnvVar }) =>
             // using `satisfies` here instead of return type annotation
             // so its not shown as `PathlessConfig` type on output or IDE, but the expanded form
             ({
                 actorFullName,
                 tokenEnvVar,
+                testTokenEnvVar,
             }) satisfies PathlessConfig,
     );
+};
+
+/** The settings for the whole repository, such as `platformTestsGlob`, with their defaults filled in. */
+export const readRepoSettings = async (): Promise<RepoSettings> => parseRepoSettings(await readConfigFileContents());
+
+/** The env var each Actor's platform tests run with, by full name. `test` needs no local paths for it. */
+export const readTestTokenEnvVars = async (): Promise<Map<string, string>> => {
+    const baseConfigs = await readBaseConfigFile();
+    return new Map(baseConfigs.map(({ actorFullName, testTokenEnvVar }) => [actorFullName, testTokenEnvVar]));
 };

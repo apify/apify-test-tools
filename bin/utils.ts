@@ -28,31 +28,41 @@ export const listRepoFilePaths = async (repoRoot: string, subDir: string): Promi
     return output.split('\0').filter(Boolean);
 };
 
+const GITIGNORE_CHUNK_SIZE = 1000;
+
 /**
- * Given paths relative to the repo root, returns the subset that `git` would exclude because of
+ * Given existing file paths relative to the repo root, returns the subset that `git` would exclude because of
  * .gitignore rules (including nested .gitignore files, `.git/info/exclude`, and global excludes —
- * anything `git` itself respects). Delegating to `git check-ignore` avoids re-implementing gitignore
+ * anything `git` itself respects). Delegating to `git ls-files` avoids re-implementing gitignore
  * pattern matching.
  */
 export const getGitignoredPaths = async (relativePaths: string[], cwd?: string): Promise<Set<string>> => {
     if (relativePaths.length === 0) return new Set();
 
-    // Paths go over stdin: a repo with node_modules has more of them than argv can hold (E2BIG).
-    // Exit code 1 means none of the given paths are ignored - not an error. Anything else
-    // (e.g. 128 for "not a git repository") is a real failure.
-    return runGitCommand(['check-ignore', '--stdin', '-z'], {
-        cwd,
-        operation: 'check which repository paths are ignored',
-        input: relativePaths.join('\0'),
-    })
-        .then((output) => new Set(output.split('\0').filter(Boolean)))
-        .catch((error: unknown) => {
-            // exit code 1 means none of the given paths are ignored - not an error
-            if (error instanceof GitCommandError && error.exitCode === 1) {
-                return new Set<string>();
-            }
-            throw error;
-        });
+    // In chunks: a repo with node_modules has more paths than argv can hold (E2BIG).
+    const ignored = new Set<string>();
+    for (let start = 0; start < relativePaths.length; start += GITIGNORE_CHUNK_SIZE) {
+        const output = await runGitCommand(
+            [
+                '--literal-pathspecs',
+                'ls-files',
+                '--others',
+                '--ignored',
+                '--exclude-standard',
+                '-z',
+                '--',
+                ...relativePaths.slice(start, start + GITIGNORE_CHUNK_SIZE),
+            ],
+            {
+                cwd,
+                operation: 'check which repository paths are ignored',
+            },
+        );
+        for (const ignoredPath of output.split('\0')) {
+            if (ignoredPath) ignored.add(ignoredPath);
+        }
+    }
+    return ignored;
 };
 
 export type SourceFile = { name: string; content: Buffer };
@@ -92,16 +102,16 @@ export class GitCommandError extends Error {
 /** Runs Git asynchronously, passing each argument directly to Git without a shell. */
 export const runGitCommand = async (
     args: string[],
-    { cwd, operation, input }: { cwd?: string; operation?: string; input?: string } = {},
+    { cwd, operation }: { cwd?: string; operation?: string } = {},
 ): Promise<string> => {
     logger.debug('git', args);
-    const execution = execFileAsync('git', args, { cwd, encoding: 'utf8', maxBuffer: 100 * 1024 * 1024 });
-    if (input !== undefined) execution.child.stdin!.end(input);
-    const { stdout } = await execution.catch((error: unknown) => {
-        const err = new GitCommandError(args, error, operation);
-        logger.debug('git command failed:\n', err);
-        throw err;
-    });
+    const { stdout } = await execFileAsync('git', args, { cwd, encoding: 'utf8', maxBuffer: 100 * 1024 * 1024 }).catch(
+        (error: unknown) => {
+            const err = new GitCommandError(args, error, operation);
+            logger.debug('git command failed:\n', err);
+            throw err;
+        },
+    );
     return stdout.trim();
 };
 

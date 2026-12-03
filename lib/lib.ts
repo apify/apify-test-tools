@@ -3,7 +3,7 @@ import { ApifyClient } from 'apify-client';
 import type { SuiteFactory, TestContext, TestFunction } from 'vitest';
 import { afterAll, describe as vitestDescribe, ExpectStatic, test as vitestTest } from 'vitest';
 
-import { buildActor, type DefinedActor, pruneBuilds, runOptionsOf } from './ad-hoc-actor.js';
+import { buildActor, type DefinedActor, pruneBuilds, runOptionsOf, tokenOf } from './ad-hoc-actor.js';
 import {
     ACTOR_FULL_NAME_REGEX,
     DATASET_SYNC_DELAY_MS,
@@ -57,17 +57,6 @@ const getApifyClient = (actorFullName: string): ApifyClient => {
 const clientWithToken = (token: string): ApifyClient => {
     if (!apifyClients.has(token)) apifyClients.set(token, new ApifyClient({ token }));
     return apifyClients.get(token)!;
-};
-
-/**
- * `ACTOR_BUILDS` names the tokens of the Actors the CLI lists, and an ad-hoc Actor is never one of them: it runs
- * with `TESTER_APIFY_TOKEN`, the token `buildActor` builds it with.
- */
-const getAdHocApifyClient = (actor: DefinedActor): ApifyClient => {
-    const token = process.env.TESTER_APIFY_TOKEN;
-    if (!token)
-        throw new Error(`TESTER_APIFY_TOKEN is not set. The tests of the ad-hoc Actor "${actor.name}" need it.`);
-    return clientWithToken(token);
 };
 
 const DEFAULT_TEST_OPTIONS: ActorTestOptions = {
@@ -145,7 +134,7 @@ export const testActor = <T>(
         afterAll(async () => pruneBuilds(actor), 5 * 60_000);
     }
     vitestTest(`${actor.name}: ${testName}`, { ...DEFAULT_TEST_OPTIONS, ...testOptions }, async (context) => {
-        const apifyClient = getAdHocApifyClient(actor);
+        const apifyClient = clientWithToken(tokenOf(actor));
         const run = createStartRunFn<T>(
             apifyClient,
             context,

@@ -2,24 +2,13 @@ import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 
-import AdmZip from 'adm-zip';
-import type * as ApifyClientTypes from 'apify-client';
-import { ActorSourceType } from 'apify-client';
-
-import {
-    ApifyBuilder,
-    assertEnvVarsMatchDefaultVersion,
-    LOCAL_SOURCE_VERSION_NUMBER,
-    resolveDefaultVersion,
-    runAndSummarizeBuilds,
-} from './build.js';
-import { loadDockerIgnore } from './dockerignore.js';
-import { logger } from './logger.js';
-import { isPathWithinScope } from './path-utils.js';
-import type { ActorConfig, BuildData, DryRunPlan } from './types.js';
-import type { SourceFile } from './utils.js';
-import { getGitignoredPaths, isOutsideDir, listRepoFilePaths, readSourceFile } from './utils.js';
-import type { RelativeDir } from './utils/path/repo-relative.js';
+import { loadDockerIgnore } from '../dockerignore.js';
+import { logger } from '../logger.js';
+import { isPathWithinScope } from '../path-utils.js';
+import type { ActorConfig } from '../types.js';
+import type { SourceFile } from '../utils.js';
+import { getGitignoredPaths, isOutsideDir, listRepoFilePaths, readSourceFile } from '../utils.js';
+import type { RelativeDir } from '../utils/path/repo-relative.js';
 
 // JUST IN CASE. File patterns that commonly hold credentials — never ship these into a build, regardless
 // of sourceType or of whether the repo's .gitignore happens to list them. Everything else that should be
@@ -27,6 +16,31 @@ import type { RelativeDir } from './utils/path/repo-relative.js';
 // in the repo's .gitignore — see collectNonIgnoredFiles.
 const SKIP_FILE_PATTERNS = [/^\.env(\..+)?$/, /\.pem$/, /\.key$/, /\.pfx$/, /\.p12$/];
 const isSecretFile = (fileName: string): boolean => SKIP_FILE_PATTERNS.some((pattern) => pattern.test(fileName));
+
+// Candidates come from `git ls-files` (tracked + untracked, gitignored included) rather than a
+// manual directory walk — nested .gitignore files, `.git/info/exclude`, and global excludes are
+// all honored since this delegates to git itself instead of re-implementing gitignore matching,
+// and .git/ is never walked because git never lists its own internals here. `.dockerignore` at
+// `dockerContextDir` (the Docker build context) is honored the same way, since those files would
+// never reach a real Docker build either. `.actor/` (the Actor specification folder) is always kept
+// regardless of .gitignore/.dockerignore, matching Apify CLI's own behavior. Files matching the
+// hardcoded secret-pattern backstop (keys, certs, .env variants) are dropped unconditionally,
+// .actor/ included, since those should never ship regardless of what the ignore files say.
+export const collectNonIgnoredFiles = async (dockerContextDir: RelativeDir, repoRoot: string): Promise<string[]> => {
+    const relativePaths = await listRepoFilePaths(repoRoot, path.resolve(repoRoot, dockerContextDir.path));
+    const ignoredPaths = await getGitignoredPaths(relativePaths, repoRoot);
+    const isDockerIgnored = loadDockerIgnore(dockerContextDir);
+
+    return relativePaths
+        .filter((relPath) => {
+            if (isSecretFile(path.basename(relPath))) return false;
+            const isUnderActorDir = relPath.split('/').includes('.actor');
+            if (isUnderActorDir) return true;
+            if (ignoredPaths.has(relPath)) return false;
+            return !isDockerIgnored(relPath);
+        })
+        .map((relPath) => path.join(repoRoot, relPath));
+};
 
 export const collectSourceFiles = async (actorConfig: ActorConfig): Promise<SourceFile[]> => {
     const repoRoot = process.cwd();
@@ -58,31 +72,6 @@ export const collectSourceFiles = async (actorConfig: ActorConfig): Promise<Sour
         // Only the flattened copy is temporary — never delete the actor's own directory.
         await fs.rm(tempDir, { recursive: true, force: true });
     }
-};
-
-// Candidates come from `git ls-files` (tracked + untracked, gitignored included) rather than a
-// manual directory walk — nested .gitignore files, `.git/info/exclude`, and global excludes are
-// all honored since this delegates to git itself instead of re-implementing gitignore matching,
-// and .git/ is never walked because git never lists its own internals here. `.dockerignore` at
-// `dockerContextDir` (the Docker build context) is honored the same way, since those files would
-// never reach a real Docker build either. `.actor/` (the Actor specification folder) is always kept
-// regardless of .gitignore/.dockerignore, matching Apify CLI's own behavior. Files matching the
-// hardcoded secret-pattern backstop (keys, certs, .env variants) are dropped unconditionally,
-// .actor/ included, since those should never ship regardless of what the ignore files say.
-export const collectNonIgnoredFiles = async (dockerContextDir: RelativeDir, repoRoot: string): Promise<string[]> => {
-    const relativePaths = await listRepoFilePaths(repoRoot, path.resolve(repoRoot, dockerContextDir.path));
-    const ignoredPaths = await getGitignoredPaths(relativePaths, repoRoot);
-    const isDockerIgnored = loadDockerIgnore(dockerContextDir);
-
-    return relativePaths
-        .filter((relPath) => {
-            if (isSecretFile(path.basename(relPath))) return false;
-            const isUnderActorDir = relPath.split('/').includes('.actor');
-            if (isUnderActorDir) return true;
-            if (ignoredPaths.has(relPath)) return false;
-            return !isDockerIgnored(relPath);
-        })
-        .map((relPath) => path.join(repoRoot, relPath));
 };
 
 // SOURCE_FILES always treats the collected root as the actor root, so we cannot simply
@@ -183,80 +172,4 @@ export const rewriteActorJsonPaths = async (
         rewritten[field] = path.relative(newActorDir, newAbsPath);
     }
     await fs.writeFile(path.join(newActorDir, 'actor.json'), JSON.stringify(rewritten, null, 4));
-};
-
-type LocalBuildPlan = {
-    actorFullName: string;
-    versionNumber: string;
-    folder: string;
-    fileCount: number;
-    zipSizeBytes: number;
-};
-
-export const runBuildsFromLocal = async ({
-    actorConfigs,
-    dryRun,
-    requireEnvVarsInSync = false,
-}: {
-    actorConfigs: ActorConfig[];
-    dryRun: boolean;
-    // See assertEnvVarsMatchDefaultVersion
-    requireEnvVarsInSync?: boolean;
-}): Promise<BuildData[] | DryRunPlan<LocalBuildPlan>> => {
-    // Read-only preparation shared with the real build, so a dry run fails on a missing token, an unknown
-    // Actor or unreadable sources just like the build would
-    const preparedBuilds = await Promise.all(
-        actorConfigs.map(async (actorConfig) => {
-            const actorInfo = await ApifyBuilder.fromActorConfig(actorConfig).getActorInfo();
-            if (requireEnvVarsInSync) {
-                const { defaultVersion } = resolveDefaultVersion(actorConfig.actorFullName, actorInfo);
-                assertEnvVarsMatchDefaultVersion(
-                    actorConfig.actorFullName,
-                    actorInfo,
-                    defaultVersion,
-                    LOCAL_SOURCE_VERSION_NUMBER,
-                );
-            }
-            // Zipped and uploaded like `apify push` does, since inline SOURCE_FILES are capped at ~9 MB.
-            const zip = new AdmZip();
-            const sourceFiles = await collectSourceFiles(actorConfig);
-            for (const { name, content } of sourceFiles) {
-                zip.addFile(name, content);
-            }
-            return { actorConfig, actorInfo, fileCount: sourceFiles.length, zipBuffer: zip.toBuffer() };
-        }),
-    );
-
-    if (dryRun) {
-        logger.info('[DRY RUN] Would build from local source:');
-        for (const { actorConfig, fileCount, zipBuffer } of preparedBuilds) {
-            logger.info(
-                `  ${actorConfig.actorFullName} (${actorConfig.folder}): ${fileCount} files, ${zipBuffer.length} bytes zipped`,
-            );
-        }
-        return {
-            dryRun: true,
-            builds: preparedBuilds.map(({ actorConfig, fileCount, zipBuffer }) => ({
-                actorFullName: actorConfig.actorFullName,
-                versionNumber: LOCAL_SOURCE_VERSION_NUMBER,
-                folder: actorConfig.folder.path,
-                fileCount,
-                zipSizeBytes: zipBuffer.length,
-            })),
-        };
-    }
-
-    const preparedByActorFullName = new Map(
-        preparedBuilds.map((prepared) => [prepared.actorConfig.actorFullName, prepared]),
-    );
-
-    return runAndSummarizeBuilds(actorConfigs, 'LOCAL BUILDS', async (actorConfig, builder) => {
-        const { actorInfo, zipBuffer } = preparedByActorFullName.get(actorConfig.actorFullName)!;
-        const actorVersion: ApifyClientTypes.ActorVersion = {
-            versionNumber: LOCAL_SOURCE_VERSION_NUMBER,
-            tarballUrl: await builder.uploadSourceZip(LOCAL_SOURCE_VERSION_NUMBER, zipBuffer),
-            sourceType: ActorSourceType.Tarball,
-        };
-        return builder.createVersionAndBuild(LOCAL_SOURCE_VERSION_NUMBER, actorVersion, false, actorInfo);
-    });
 };

@@ -19,15 +19,15 @@ Always reference them at the `@workflows-v1` major tag, never at `@master`. See 
 They only run on GitHub Actions. On another CI platform, build the same steps with the [CLI](cli.md): the build,
 release, and test workflows below list the CLI commands they run.
 
-| Workflow                                                                                                         | Typical trigger                           | What it does                                                                     |
-| ---------------------------------------------------------------------------------------------------------------- | ----------------------------------------- | -------------------------------------------------------------------------------- |
-| [`public_pr-build-test.yaml`](#public_pr-build-testyaml)                                                         | `pull_request`                            | Builds the Actors a PR changes into `0.99` and tests them, plus static checks    |
-| [`public_push-build-latest.yaml`](#public_push-build-latestyaml)                                                 | `push` to `master`                        | Builds the changed Actors into their default version and announces the release   |
-| [`public_platform-tests.yaml`](#public_platform-testsyaml)                                                       | `schedule`                                | Runs platform tests against the released builds and reports failures to Slack    |
-| [`public_review.yaml`](#public_reviewyaml)                                                                       | `pull_request` (`labeled`, `synchronize`) | Claude reviews the PR against the shared guidelines                              |
-| [`public_claude.yaml`](#public_claudeyaml)                                                                       | issue and PR comments, issue labels       | Claude acts on `@claude` mentions                                                |
-| [`public_stale-issues.yaml`](#public_stale-issuesyaml)                                                           | `schedule`                                | Warns owners of inactive issues, then closes them a month later                  |
-| [`public_platform-tests-claude-investigate-and-fix.yaml`](#public_platform-tests-claude-investigate-and-fixyaml) | after a failed platform test job          | Claude investigates a failing platform test, opens an issue, and tries to fix it |
+| Workflow                                                                                                         | Typical trigger                           | What it does                                                                   |
+| ---------------------------------------------------------------------------------------------------------------- | ----------------------------------------- | ------------------------------------------------------------------------------ |
+| [`public_pr-build-test.yaml`](#public_pr-build-testyaml)                                                         | `pull_request`                            | Builds the Actors a PR changes into `0.99` and tests them, plus static checks  |
+| [`public_push-build-latest.yaml`](#public_push-build-latestyaml)                                                 | `push` to `master`                        | Builds the changed Actors into their default version and announces the release |
+| [`public_platform-tests.yaml`](#public_platform-testsyaml)                                                       | `schedule`                                | Runs platform tests against the released builds and reports failures to Slack  |
+| [`public_review.yaml`](#public_reviewyaml)                                                                       | `pull_request` (`labeled`, `synchronize`) | Claude reviews the PR against the shared guidelines                            |
+| [`public_claude.yaml`](#public_claudeyaml)                                                                       | issue and PR comments, issue labels       | Claude acts on `@claude` mentions                                              |
+| [`public_stale-issues.yaml`](#public_stale-issuesyaml)                                                           | `schedule`                                | Warns owners of inactive issues, then closes them a month later                |
+| [`public_platform-tests-claude-investigate-and-fix.yaml`](#public_platform-tests-claude-investigate-and-fixyaml) | after a failed platform test job          | Claude investigates a failing platform test and opens an issue                 |
 
 All of them run on `ubuntu-latest`. The jobs that need the repo's dependencies set up Node.js 24 and install them with
 `npm ci`, or with `pnpm install` when the repo has a `pnpm-lock.yaml` and no `package-lock.json`.
@@ -310,25 +310,30 @@ jobs:
 
 ## `public_platform-tests-claude-investigate-and-fix.yaml`
 
-Optional. Call it after a failed platform test job. It runs in two phases:
+Optional. Call it after a failed platform test job. It runs in two stages:
 
-1. **Investigate:** Claude reviews the test logs, recent workflow runs, and existing issues, and investigates the
-   failing run on the Apify platform (its log, dataset, and key-value store). It opens a GitHub issue with its findings
-   and labels it `claude`, or does nothing if a matching issue already exists.
-2. **Fix:** runs only when the first phase opened an issue. Claude implements a fix, opens a PR, and labels the issue
-   `claude:done`.
+1. **Deduplication** — a first check, on Sonnet by default, reads the failing tests from the run's test report, works
+   out what actually broke, and checks whether open issues already cover it. The tests overlap a lot, so it judges by
+   root cause, not by test. It can read the failing runs on the Apify platform, but has no Redash access, and on
+   GitHub it can only read issues. A match counts only if it is an open issue. Each covering issue gets the run
+   recorded in one comment that keeps a count and links to the latest runs, updated in place so subscribers aren't
+   notified every time. If open issues cover everything, the job stops here, so a known bug isn't investigated in full
+   on every scheduled run.
+2. **Investigation** — otherwise the main model investigates what isn't covered: the test logs, recent workflow runs,
+   and the failing run on the Apify platform (its log, dataset and key-value store). It opens a GitHub issue with its
+   findings and labels it `claude`.
 
-Scheduled runs use a `GITHUB_TOKEN` that can't trigger other workflows, so the fix phase is a direct job dependency
-rather than a label-triggered run of `public_claude.yaml`.
+If the deduplication can't give an answer, e.g. the run has no test report or the model fails, the investigation runs.
 
-| Input                | Type   | Default    | Description                                                                                                                                                      |
-| -------------------- | ------ | ---------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `model`              | string | `sonnet`   | Claude model for both phases                                                                                                                                     |
-| `effort`             | string | `''`       | Claude effort level (`low`, `medium`, `high`, `xhigh`, `max`). Empty uses the Claude Code default                                                                |
-| `max_flakiness_runs` | number | `200`      | The most times Claude may re-run the failing Actor run to measure how often the failure happens                                                                  |
-| `investigate_prompt` | string | (built in) | Prompt for the investigation phase. Override to change how issues are investigated, titled, and described                                                        |
-| `priority_prompt`    | string | (built in) | Prompt for setting a new issue's Priority field from its impact and flakiness. Override to change how priority is judged, for example, to set revenue thresholds |
-| `humanize_duty`      | string | `''`       | Where to record the developer who rewrites each new issue in plain language. `label` labels the issue `needs-humanize:<login>`. Off when empty                   |
+| Input                | Type   | Default    | Description                                                                                                                                              |
+| -------------------- | ------ | ---------- | -------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `model`              | string | `opus`     | Claude model for the investigation                                                                                                                       |
+| `effort`             | string | `''`       | Claude effort level (`low`, `medium`, `high`, `xhigh`, `max`). Empty uses the Claude Code default                                                        |
+| `dedupe_model`       | string | `sonnet`   | Claude model that checks whether open issues already cover the failing tests, before the investigation                                                   |
+| `max_flakiness_runs` | number | `200`      | The most times Claude may re-run the failing Actor run to measure how often the failure happens                                                          |
+| `investigate_prompt` | string | (built in) | Prompt for the investigation phase. Override to change how issues are investigated, titled and described                                                 |
+| `priority_prompt`    | string | (built in) | Prompt for setting a new issue's Priority field from its impact and flakiness. Override to change how priority is judged, e.g. to set revenue thresholds |
+| `humanize_duty`      | string | `''`       | Where to record the developer who rewrites each new issue in plain language. `label` labels the issue `needs-humanize:<login>`. Off when empty           |
 
 `label` is the only supported `humanize_duty` value. It labels each new issue like `needs-humanize:alice`, in a separate
 job that never holds up the investigate or fix phase. Any other value fails that job only.
@@ -341,8 +346,7 @@ start with the same person. The rotation reads the labels back from the issues, 
 their turn again early. Without CODEOWNERS or any individual user on its `*` rule, the job logs a warning and adds no
 label. It uses `GITHUB_TOKEN` and needs no extra setup.
 
-Secrets: `ANTHROPIC_API_KEY`, `TESTER_APIFY_TOKEN`, and optionally `NPM_TOKEN`, `REDASH_API_KEY`, and
-`AGENT_SKILLS_INTERNAL_GITHUB_TOKEN`.
+Secrets: `ANTHROPIC_API_KEY`, `TESTER_APIFY_TOKEN`, and optionally `REDASH_API_KEY` and `AGENT_SKILLS_INTERNAL_GITHUB_TOKEN`.
 
 Runs are private to the account that started them, so `TESTER_APIFY_TOKEN` must be the token the tests ran the failing
 Actor with: its `testTokenEnvVar`.
@@ -378,9 +382,10 @@ Optional. Wraps [`actions/stale`](https://github.com/actions/stale) to warn on i
 as **not planned** 30 days later if still inactive. Locked issues are skipped. Pull requests use the same thresholds,
 with the `Stale` label and no warning or closing comments.
 
-| Input          | Type   | Default | Description                                                 |
-| -------------- | ------ | ------- | ----------------------------------------------------------- |
-| `stale-months` | number | `6`     | Whole number of inactive months (1–12). One month = 30 days |
+| Input             | Type   | Default | Description                                                             |
+| ----------------- | ------ | ------- | ----------------------------------------------------------------------- |
+| `stale-months`    | number | `6`     | Optional whole number of inactive months (1–12); one month = 30 days    |
+| `comment-postfix` | string | `''`    | Optional postfix message to add at the end of the stale warning comment |
 
 ```yaml
 name: Close stale issues
@@ -397,19 +402,28 @@ jobs:
         uses: apify/apify-test-tools/.github/workflows/public_stale-issues.yaml@workflows-v1
         with:
             stale-months: 6
+            comment-postfix: '@SomeCodeOwner @AwesomeTeamMember @org/team-full-backlog'
+        secrets:
+            # Optional: use your downstream PAT for team mentions in comment-postfix.
+            STALE_ISSUES_TOKEN: ${{ secrets.STALE_ISSUES_TOKEN }}
 ```
 
 With `stale-months: 6`, an issue is labeled `stale` and warned after 180 days without activity, then closed after
 another 30 inactive days. When you adopt the workflow, older issues also get the full 30-day warning. Each scheduled run
 acts on the issues past the threshold, and a large backlog is processed over several runs.
 
-The warning comment reaches people through
-[GitHub's normal issue notifications](https://docs.github.com/en/subscriptions-and-notifications/reference/inbox-filters)
-(including for assigned issues), subject to each user's settings. It adds no @mentions. Any later activity removes the
-`stale` label and restarts the inactivity period.
+The warning comment uses [GitHub's normal issue notifications](https://docs.github.com/en/subscriptions-and-notifications/reference/inbox-filters),
+including notifications for assigned issues, subject to each user's notification settings. It does not add explicit
+@mentions unless supplied in `comment-postfix`. Subsequent activity causes `actions/stale` to remove the stale label
+and restart the inactivity period.
 
-The caller must grant `issues: write`, as shown above. The workflow uses the automatic `GITHUB_TOKEN` and needs no
-secrets, checkout, project dependencies, or Apify configuration.
+The caller must grant `issues: write` as shown above. By default, the workflow uses the automatic `GITHUB_TOKEN`;
+no additional secrets, checkout, project dependencies, or Apify configuration are needed.
+
+For `@org/team` mentions in `comment-postfix`, optionally pass `STALE_ISSUES_TOKEN` as shown above, mapped to your
+repository or organization secret containing a PAT with repository **Issues: write** and organization **Members: read**
+permissions. The token is passed to `actions/stale` as `repo-token`. If omitted or empty, it falls back to
+`GITHUB_TOKEN`. Team notifications must be [enabled for the team](https://docs.github.com/en/organizations/organizing-members-into-teams/configuring-team-notifications).
 
 ## Secrets
 

@@ -38,11 +38,11 @@ no `testTokenEnvVar`, or the variable isn't set, that Actor's tests fail. The ot
 Vitest's `describe`, skipped unless `ACTOR_BUILDS` lists at least one Actor. Its tests run concurrently by default. Use
 it instead of Vitest's `describe` for platform tests.
 
-## `testActor(actorFullName, testName, fn, options?)`
+## `testActor(actor, testName, fn, options?)`
 
-Registers a test named `<actorFullName>: <testName>`. It runs only when `ACTOR_BUILDS` lists the Actor.
-`actorFullName` must be the Actor's full name, `owner/name`. Anything else, such as an Actor ID, throws, so the test
-file fails to load instead of the test being skipped without a word.
+Registers a test named `<actor>: <testName>`. `actor` is the Actor's full name, `owner/name`, or an
+[ad-hoc Actor](#ad-hoc-actors). Given by name, the test runs only when `ACTOR_BUILDS` lists the Actor. Any other
+string, such as an Actor ID, throws, so the test file fails to load instead of the test being skipped without a word.
 
 `fn` gets the Vitest test context with:
 
@@ -350,3 +350,80 @@ ACTOR_BUILDS='[{"actorFullName":"john.doe/my-actor","testTokenEnvVar":"APIFY_TOK
 ```
 
 See [Running locally](cli.md#running-locally) for the full flow.
+
+## Ad-hoc Actors
+
+`testActor` also takes an Actor that is not in `apify-test-tools.config.json` and doesn't exist on the platform yet.
+A library (an SDK, a crawler framework, a shared tools package) has no Actors of its own: its tests define them
+from files in the repository, pinned to the library build under test.
+
+```ts
+// vitest.config.ts: packs the library once per run, outside vitest's worker context
+export default defineConfig({ test: { globalSetup: ['./test/e2e/global-setup.ts'] } });
+
+// test/e2e/global-setup.ts
+import { pack } from 'apify-test-tools/ad-hoc';
+export default async function setup(project: TestProject) {
+    project.provide('packs', await pack(process.cwd(), '/tmp/packs')); // `{ recursive: true }` for a workspace
+}
+
+// test/e2e/hello-world.test.ts
+import { defineActor, testActor } from 'apify-test-tools';
+import { ActorSource, inlineMain } from 'apify-test-tools/ad-hoc';
+
+// The Actor's code: a real function of the test file, type-checked and linted like the rest. It's shipped by
+// reading it from disk, so it must be self-contained: `await import()` for dependencies, no outer-scope references.
+export const main = async () => {
+    const { Actor } = await import('apify');
+    await Actor.init();
+    await Actor.pushData({ hello: 'world' });
+    await Actor.exit();
+};
+
+const actor = defineActor('my-sdk-e2e-hello-world', {
+    source: ActorSource.dirs('test/e2e/actor-base')
+        .with(inlineMain(import.meta.filename, main))
+        .pin(inject('packs')),
+    token: process.env.MY_SDK_E2E_APIFY_TOKEN,
+});
+
+testActor(actor, 'pushes data', async ({ expect, run }) => {
+    const result = await run();
+
+    // No crawler, so no crawler statistics to check
+    await expect(result).toFinishWith({ datasetItemCount: 1, failedRequests: null });
+    expect((await result.getDataset()).items).toEqual([{ hello: 'world' }]);
+});
+```
+
+An ad-hoc Actor differs from one given by name in three ways:
+
+- Its tests always run, they don't wait for the Actor to be listed in `ACTOR_BUILDS`.
+- The first `run` builds it, the way [`build-from-local`](cli.md#build-from-local-source-build-from-local) does:
+  the source is zipped, uploaded and built as version `0.98` of the Actor with that name under the account of
+  its `token`. The Actor is created the first time and kept afterwards, so its runs stay in the Console.
+  Every `run` in the process uses that one build.
+- After the file's tests, its builds and uploaded sources older than three days are deleted.
+
+Suites may overlap, e.g. two pull requests testing the same ad-hoc Actors at once. Each upload is stored under a
+name derived from its content, a build that started from another suite's upload is detected and repeated, and
+memory and permissions are passed with every run rather than read from the Actor. The exception is an Actor's very
+first build: two suites creating it at the same moment collide, and one of them fails.
+
+| Export                                                                            | Does                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                            |
+| --------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `defineActor(name, { source, token, memory?, env?, permissions?, syncDelayMs? })` | The Actor for `testActor`. `token` is the Apify token it's built and run with; when it's `undefined`, e.g. an environment variable that isn't set, the Actor's tests fail. `env` becomes secret environment variables of the build, `permissions` is the Actor's permission level (`LIMITED_PERMISSIONS` unless the run must reach storages other than its own). `syncDelayMs` replaces the 20 seconds `run` waits before returning the result; set it to 0 when the tests poll for what they need.                             |
+| `buildActor(actor)`                                                               | Builds the ad-hoc Actor now instead of on the first `run` and returns `{ buildId, buildNumber, actorRawId, actorFullName }`, e.g. to set the Actor's pricing in `beforeAll`.                                                                                                                                                                                                                                                                                                                                                    |
+| `pack(cwd, destination, { recursive })`                                           | Runs `pnpm pack` (`pnpm -r pack` with `recursive`) and returns `{ name, filename }` per tarball. Vitest-free, so it fits `globalSetup`.                                                                                                                                                                                                                                                                                                                                                                                         |
+| `ActorSource.dirs(...dirs)`                                                       | The files under the directories; later directories override earlier ones, so a shared template plus a per-test overlay is one call.                                                                                                                                                                                                                                                                                                                                                                                             |
+| `.pin(packs, options?)`                                                           | Adds the tarballs under `packages/` and rewrites `package.json` so both direct and transitive dependencies on those packages resolve to them: `overrides` for npm (default), `pnpm.overrides` with `manager: 'pnpm'`. `only` limits it to some packages.                                                                                                                                                                                                                                                                        |
+| `.with(step)`                                                                     | Applies a custom step, a function that gets the files collected so far as a `Map` of path to `Buffer`.                                                                                                                                                                                                                                                                                                                                                                                                                          |
+| `inlineMain(filename, fn, { path })`                                              | A step that makes `fn`, a top-level function of the test file at `filename` (`import.meta.filename`), the Actor's entry point: written to `path` (default `main.js`) as an ES module that awaits it, transpiled from TypeScript. It must be self-contained — `await import()` for dependencies, nothing from the rest of the file but type-only imports — which is enforced by type-checking the extracted code alone with the project's `tsc` under the nearest `tsconfig.json`; a stray reference fails the test with TS2304. |
+| `pollUntil(fn, done, { timeout, interval })`                                      | Re-runs `fn` until `done(value)` or the timeout, for eventually consistent storages.                                                                                                                                                                                                                                                                                                                                                                                                                                            |
+
+The Dockerfile must copy `packages/` before installing: `COPY package*.json ./`, `COPY packages ./packages`, then
+`npm install`. With pnpm, install without `--frozen-lockfile`: the overrides change the lockfile.
+
+`pack`, `ActorSource` and `inlineMain` come from `apify-test-tools/ad-hoc`, which doesn't import vitest and so can
+be used in `globalSetup`. `ActorSource` is also what `build-from-local` collects an Actor's files with, so both
+routes zip, upload and build the same way.

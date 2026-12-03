@@ -1,27 +1,26 @@
 import { prettifyError, type ZodType } from 'zod';
 
-import { ACTOR_NAME, USERNAME } from '@apify/consts';
-
 import type { ExistingDir, RelativeDir } from '../../path/repo-relative.js';
 
-function stripRegexAnchor(regex: string): string {
-    return regex.replace(/^\^/, '').replace(/\$$/, '');
-}
-
-export const ACTOR_FULL_NAME_REGEX = new RegExp(
-    `^${stripRegexAnchor(USERNAME.REGEX.source)}/${stripRegexAnchor(ACTOR_NAME.REGEX.source)}$`,
-    USERNAME.REGEX.flags + ACTOR_NAME.REGEX.flags,
-);
+// The lib checks the IDs tests name their Actors by with the same regex
+export { ACTOR_FULL_NAME_REGEX } from '../../../../lib/consts.js';
 
 // All fields must exist, even if their value can be undefined.
 // This makes typescript enforce all configs to have resolution for EVERY field.
 // So adding an extra field here creates TS errors in every config file that doesn't have it.
-export interface ResolvedActorConfig {
+/** An Actor entry as a config mode resolves it: with what the entry and its group set, before any defaults. */
+export interface StrategyActorConfig {
     actorFullName: string;
     folder: string;
-    tokenEnvVar: string;
+    /** The env var holding the token that builds the Actor */
+    buildTokenEnvVar: string;
+    /** The env var holding the token the platform tests run the Actor with */
+    testTokenEnvVar: string;
     overrideActorContext: string[] | undefined;
 }
+
+/** An Actor entry as the config resolves it, before its paths are checked. */
+export type ResolvedActorConfig = StrategyActorConfig;
 
 export interface ValidatedActorConfig extends Omit<ResolvedActorConfig, 'folder' | 'overrideActorContext'> {
     folder: ExistingDir;
@@ -29,36 +28,35 @@ export interface ValidatedActorConfig extends Omit<ResolvedActorConfig, 'folder'
 }
 
 export enum CONFIG_FILE_STRATEGY {
-    LEGACY = 'legacy',
     GROUPED = 'grouped',
 }
 
 export type StrategyParser = {
     mode: CONFIG_FILE_STRATEGY;
-    parse: (body: Record<string, unknown>) => ResolvedActorConfig[];
+    parse: (body: Record<string, unknown>) => StrategyActorConfig[];
 };
 
 export function defineStrategy<T extends Record<string, unknown>, Mode extends CONFIG_FILE_STRATEGY>(
     // mode is transparent so it can be validated with & { mode: Mode }
     mode: Mode,
     schema: ZodType<T>,
-    resolve: (body: T) => ResolvedActorConfig[],
+    resolve: (body: T) => StrategyActorConfig[],
 ) {
     return {
         mode,
         /**
          *
          * @param body raw config file to be read
-         * @returns ResolvedActorConfig[] if the config file is valid, otherwise throws an error with a description of the issues.
+         * @returns StrategyActorConfig[] if the config file is valid, otherwise throws an error with a description of the issues.
          * @throws Error if the config file is invalid.
          * @example
          * ```ts
-         * const strategy = defineStrategy(CONFIG_FILE_STRATEGY.LEGACY, schema, resolve);
+         * const strategy = defineStrategy(CONFIG_FILE_STRATEGY.GROUPED, schema, resolve);
          * const resolvedActors = strategy.parse(configFileContents);
          * ```
          *
          * This function is used to parse the config file according to the strategy defined by the user.
-         * It uses the schema defined in the strategy to validate the config file and resolve it into a list of ResolvedActorConfig.
+         * It uses the schema defined in the strategy to validate the config file and resolve it into a list of StrategyActorConfig.
          * If the config file is invalid, it throws an error with a description of the issues.
          */
         parse: (body: Record<string, unknown>) => {

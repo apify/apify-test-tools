@@ -9,8 +9,9 @@ import {
     resolveReleaseBaseCommit,
 } from './git.js';
 import { logger } from './logger.js';
-import type { ActorConfig, Commit, GitRange } from './types.js';
-import { readConfigFile } from './utils/config/load-config.js';
+import { readStoredBuilds, type StoredBuild } from './stored-builds.js';
+import type { ActorConfig, Commit, ExistingBuild, GitRange } from './types.js';
+import { readConfigFile, readRepoSettings } from './utils/config/load-config.js';
 
 // The range always ends at the checked-out commit: check out what you want to inspect
 const HEAD = 'HEAD';
@@ -28,8 +29,12 @@ interface AffectedActorsOptions {
      * counts, and it must be an ancestor of HEAD (e.g. the last release).
      */
     since?: string;
-    /** Glob relative to the repo root. Matching files count as changes even when .dockerignore lists them. */
-    testFilesGlob?: string;
+    /**
+     * JSON file with the builds earlier runs of a PR made and tested, as `build` prints them. An Actor whose only
+     * changes are tests gets its stored build in `testChangedActors`, so `build` doesn't build it again. A missing file
+     * has none.
+     */
+    storedBuilds?: string;
     actors: string[];
     ignore: string[];
 }
@@ -47,9 +52,40 @@ interface AffectedActors {
      * stays the source of truth for the rest.
      */
     functionallyChangedActors: { actorFullName: string }[];
-    /** Actors whose changes are all cosmetic (README, CHANGELOG, cosmetic .actor JSON). They only need a release build. */
+    /** Actors whose changes are all cosmetic (linked docs, cosmetic actor/schema JSON). They only need a release build. */
     cosmeticallyChangedActors: { actorFullName: string }[];
+    /**
+     * Actors without a functional change whose platform tests (`platformTestsGlob` in the config) changed in their
+     * context. Their tests need to run, but a test change alone needs no release. An Actor can also be in
+     * `cosmeticallyChangedActors`, but never in `functionallyChangedActors`, which needs a new build anyway.
+     */
+    testChangedActors: TestChangedActor[];
 }
+
+interface TestChangedActor {
+    actorFullName: string;
+    /**
+     * The existing build that can run the tests, so `build` doesn't build the Actor again:
+     * - `default`: the branch didn't change the Actor's code compared to base (`base...HEAD`, whatever `--since` is),
+     *   so its default build has the same code.
+     * - a stored build (`--stored-builds`): the branch changed the code, and an earlier run of the PR built it.
+     * Without it, the branch changed the code and no build of it is stored, so `build` builds the Actor.
+     */
+    build?: ExistingBuild;
+}
+
+/** Which existing build, if any, can run the tests of an Actor whose only changes since `--since` are tests. */
+const existingBuildFor = (
+    actor: ActorConfig,
+    changedVsBase: ChangedActors,
+    storedBuilds: StoredBuild[],
+): ExistingBuild | undefined => {
+    if (!changedVsBase.functional.includes(actor)) return 'default';
+    const stored = storedBuilds.find(({ actorFullName }) => actorFullName === actor.actorFullName);
+    if (!stored) return undefined;
+    const { buildId, actorRawId, buildNumber } = stored;
+    return { buildId, actorRawId, buildNumber };
+};
 
 const names = (configs: ActorConfig[]) => configs.map(({ actorFullName }) => ({ actorFullName }));
 
@@ -104,8 +140,8 @@ const findValidatedSha = async (since: string, headSha: string): Promise<string 
  * - Our own branch only: a commit changes A's README and B's code.
  *   `since..HEAD`: A cosmetic, B functional. `base...HEAD`: A and B functional.
  *   → A cosmetic, B functional: only B is tested, A's code is still the validated one.
- * - Cosmetic merge: the branch merges base, which only changed READMEs and the CHANGELOG.
- *   `since..HEAD`: every Actor cosmetic (CHANGELOG counts for all). `base...HEAD`: A functional, since the merged
+ * - Cosmetic merge: the branch merges base, which only changed linked READMEs and a shared linked changelog.
+ *   `since..HEAD`: every Actor using that changelog cosmetic. `base...HEAD`: A functional, since the merged
  *   files now match base and drop out of it.
  *   → A cosmetic, the other Actors left out: nothing is tested.
  * - Functional merge: the branch merges base, which changed code of A and of C.
@@ -114,7 +150,12 @@ const findValidatedSha = async (since: string, headSha: string): Promise<string 
  *   base's change, which base already validated.
  */
 const intersectChangedInBranchVsSince = (branch: ChangedActors, sinceValidated: ChangedActors): ChangedActors => {
-    const narrowed: ChangedActors = { functional: [], cosmetic: [] };
+    const narrowed: ChangedActors = {
+        functional: [],
+        cosmetic: [],
+        // The same rule for tests: the branch changed them, and they changed again since they were last validated
+        test: branch.test.filter((actor) => sinceValidated.test.includes(actor)),
+    };
     // All checks are done for each Actor separately, that's cleanest and most accurate
     for (const actor of [...branch.functional, ...branch.cosmetic]) {
         // base...HEAD
@@ -145,7 +186,7 @@ const intersectChangedInBranchVsSince = (branch: ChangedActors, sinceValidated: 
 export const getAffectedActors = async ({
     base,
     since: sinceOption,
-    testFilesGlob,
+    storedBuilds: storedBuildsFile,
     actors,
     ignore,
 }: AffectedActorsOptions): Promise<AffectedActors> => {
@@ -156,6 +197,8 @@ export const getAffectedActors = async ({
     }
 
     const actorConfigs = await readConfigFile({ actors, ignore });
+    const { platformTestsGlob } = await readRepoSettings();
+    const storedBuilds = await readStoredBuilds(storedBuildsFile);
     const getChangedInRange = async (range: GitRange) => {
         const changedFiles = await getChangedFilesBetween(range.fromRef, range.toRef);
         return {
@@ -164,7 +207,7 @@ export const getAffectedActors = async ({
                 filepathsChanged: changedFiles,
                 actorConfigs,
                 range,
-                testFilesGlob,
+                platformTestsGlob,
             }),
         };
     };
@@ -191,8 +234,19 @@ export const getAffectedActors = async ({
         head: headSha,
         commits: await getCommitsBetween(rangeVsBase.fromRef, rangeVsBase.toRef),
         changedFiles,
-        changelog: await getChangelogAdditions(rangeVsBase.fromRef, rangeVsBase.toRef, changedFiles),
+        changelog: await getChangelogAdditions(
+            rangeVsBase.fromRef,
+            rangeVsBase.toRef,
+            changedFiles,
+            actorConfigs.flatMap(({ actorJson }) => (actorJson.changelog ? [actorJson.changelog] : [])),
+        ),
         functionallyChangedActors: names(changedActors.functional),
         cosmeticallyChangedActors: names(changedActors.cosmetic),
+        testChangedActors: changedActors.test
+            .filter((actor) => !changedActors.functional.includes(actor))
+            .map((actor) => {
+                const build = existingBuildFor(actor, changedVsBase, storedBuilds);
+                return build ? { actorFullName: actor.actorFullName, build } : { actorFullName: actor.actorFullName };
+            }),
     };
 };

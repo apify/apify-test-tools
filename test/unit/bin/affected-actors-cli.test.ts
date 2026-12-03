@@ -4,9 +4,9 @@ import os from 'node:os';
 import path from 'node:path';
 import process from 'node:process';
 
-import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, inject, it } from 'vitest';
 
-import { compileCli } from './compiled-cli.js';
+import { groupedConfig } from '../../grouped-config.js';
 
 // `get-affected-actors --base` on real git histories. Actors a and c share `src/`, b is standalone.
 // `main` is the base branch and `feature` the PR branch, checked out like in the PR workflow.
@@ -15,16 +15,16 @@ const CONFIG = {
         {
             folder: 'actors/a',
             actorFullName: 'owner/actor-a',
-            tokenEnvVar: 'T',
+            buildTokenEnvVar: 'T',
             overrideActorContext: ['actors/a', 'src'],
         },
         {
             folder: 'actors/c',
             actorFullName: 'owner/actor-c',
-            tokenEnvVar: 'T',
+            buildTokenEnvVar: 'T',
             overrideActorContext: ['actors/c', 'src'],
         },
-        { folder: 'actors/b', actorFullName: 'owner/actor-b', tokenEnvVar: 'T' },
+        { folder: 'actors/b', actorFullName: 'owner/actor-b', buildTokenEnvVar: 'T' },
     ],
 };
 
@@ -38,8 +38,7 @@ const gitEnv = {
     GIT_COMMITTER_EMAIL: 'tester@example.com',
 };
 
-let cliPath: string;
-let cleanup: (() => Promise<void>) | undefined;
+const cliPath = inject('cliPath');
 let repoDir: string;
 
 const git = (...args: string[]) => execFileSync('git', args, { cwd: repoDir, env: gitEnv, encoding: 'utf8' }).trim();
@@ -72,10 +71,34 @@ const runGetAffectedActors = (...args: string[]) => {
     return JSON.parse(result.stdout);
 };
 
+const names = (actors: { actorFullName: string }[]) =>
+    actors.map(({ actorFullName }) => actorFullName.replace('owner/actor-', '')).sort();
+
+/** All three lists, for the tests about test changes */
+const getAllChangedActors = (...args: string[]) => {
+    const document = runGetAffectedActors(...args);
+    return {
+        functional: names(document.functionallyChangedActors),
+        cosmetic: names(document.cosmeticallyChangedActors),
+        test: names(document.testChangedActors),
+    };
+};
+
+/** Writes the config with actor-a's context also covering `extraContext`. It is committed with the next commit. */
+const writeConfigWithTestsInContext = async (extraContext: string, settings: Record<string, unknown> = {}) => {
+    const actors = CONFIG.actors.map((actor) =>
+        actor.folder === 'actors/a'
+            ? { ...actor, overrideActorContext: [...actor.overrideActorContext!, extraContext] }
+            : actor,
+    );
+    await writeFile(
+        path.join(repoDir, 'apify-test-tools.config.json'),
+        JSON.stringify(groupedConfig(actors, settings)),
+    );
+};
+
 const getAffectedActors = (...args: string[]) => {
     const document = runGetAffectedActors(...args);
-    const names = (actors: { actorFullName: string }[]) =>
-        actors.map(({ actorFullName }) => actorFullName.replace('owner/actor-', '')).sort();
     return {
         functional: names(document.functionallyChangedActors),
         cosmetic: names(document.cosmeticallyChangedActors),
@@ -83,18 +106,13 @@ const getAffectedActors = (...args: string[]) => {
 };
 
 describe('get-affected-actors CLI on real git histories', () => {
-    beforeAll(async () => {
-        ({ cliPath, cleanup } = await compileCli());
-    });
-
-    afterAll(async () => {
-        await cleanup?.();
-    });
-
     beforeEach(async () => {
         repoDir = await mkdtemp(path.join(os.tmpdir(), 'apify-affected-actors-'));
         git('init', '-q', '-b', 'main');
-        await writeFile(path.join(repoDir, 'apify-test-tools.config.json'), JSON.stringify(CONFIG));
+        await writeFile(
+            path.join(repoDir, 'apify-test-tools.config.json'),
+            JSON.stringify(groupedConfig(CONFIG.actors)),
+        );
         for (const { folder } of CONFIG.actors) {
             await mkdir(path.join(repoDir, folder, '.actor'), { recursive: true });
             await writeFile(
@@ -191,8 +209,85 @@ describe('get-affected-actors CLI on real git histories', () => {
         expect(getAffectedActors('--base', 'main', '--since', 'e'.repeat(40))).toStrictEqual(wholeBranch);
     });
 
+    it('lists Actors whose platform tests changed, and a test change alone is not functional', async () => {
+        await writeConfigWithTestsInContext('test');
+        await writeFiles('test/', ['.dockerignore']);
+        // A test and its helper, both under the default platformTestsGlob test/platform/**
+        await commit('test(a): change a test and its helper', 'test/platform/a.test.ts', 'test/platform/utils.ts');
+
+        const testOnly = { functional: [], cosmetic: [], test: ['a'] };
+        // A PR runs the tests
+        expect(getAllChangedActors('--base', 'main')).toStrictEqual(testOnly);
+        // A release builds only the functional and cosmetic lists, so it builds nothing
+        expect(getAllChangedActors('--since', git('rev-parse', 'main'))).toStrictEqual(testOnly);
+        // The branch didn't change A's code, so its default build can run the tests
+        expect(runGetAffectedActors('--base', 'main').testChangedActors).toStrictEqual([
+            { actorFullName: 'owner/actor-a', build: 'default' },
+        ]);
+    });
+
+    it('lists an Actor whose source and tests changed only as functional, since it needs a new build', async () => {
+        await writeConfigWithTestsInContext('test');
+        await commit('feat(a): change and test it', 'actors/a/main.ts', 'test/platform/a.test.ts');
+
+        expect(getAllChangedActors('--base', 'main')).toStrictEqual({ functional: ['a'], cosmetic: [], test: [] });
+    });
+
+    it('lists only the tests changed since the last validated commit', async () => {
+        await writeConfigWithTestsInContext('test');
+        const validated = await commit('feat(a): validated change', 'actors/a/main.ts');
+        await commit('test(a): new test', 'test/platform/a.test.ts');
+
+        // The validated build of A has the branch's code, only the tests changed since
+        expect(getAllChangedActors('--base', 'main', '--since', validated)).toStrictEqual({
+            functional: [],
+            cosmetic: [],
+            test: ['a'],
+        });
+        // The branch changed A's code and no build of it is stored, so build builds it
+        expect(runGetAffectedActors('--base', 'main', '--since', validated).testChangedActors).toStrictEqual([
+            { actorFullName: 'owner/actor-a' },
+        ]);
+
+        // With the build an earlier run stored, the tests run on it
+        const storedBuild = {
+            actorFullName: 'owner/actor-a',
+            buildId: 'b1',
+            actorRawId: 'raw-a',
+            buildNumber: '0.99.4',
+        };
+        await writeFile(path.join(repoDir, 'pr-builds.json'), JSON.stringify([storedBuild]));
+        const withStored = runGetAffectedActors(
+            '--base',
+            'main',
+            '--since',
+            validated,
+            '--stored-builds',
+            'pr-builds.json',
+        );
+        expect(withStored.testChangedActors).toStrictEqual([
+            { actorFullName: 'owner/actor-a', build: { buildId: 'b1', actorRawId: 'raw-a', buildNumber: '0.99.4' } },
+        ]);
+    });
+
+    it('reads which files are platform tests from platformTestsGlob in the config', async () => {
+        await writeConfigWithTestsInContext('e2e', { platformTestsGlob: 'e2e/platform/**' });
+        await commit('test(a): new test', 'e2e/platform/a.test.ts');
+        expect(getAllChangedActors('--base', 'main')).toStrictEqual({ functional: [], cosmetic: [], test: ['a'] });
+
+        // Outside the glob, a file in the context is a source change like any other
+        await commit('feat(a): other file', 'e2e/fixtures/data.json');
+        expect(getAllChangedActors('--base', 'main')).toStrictEqual({ functional: ['a'], cosmetic: [], test: [] });
+    });
+
     it('reports nothing for an empty range', async () => {
-        const nothing = { commits: [], changedFiles: [], functionallyChangedActors: [], cosmeticallyChangedActors: [] };
+        const nothing = {
+            commits: [],
+            changedFiles: [],
+            functionallyChangedActors: [],
+            cosmeticallyChangedActors: [],
+            testChangedActors: [],
+        };
         // The branch has no commits of its own yet
         expect(runGetAffectedActors('--base', 'main')).toMatchObject(nothing);
         // A release with nothing new since the last one

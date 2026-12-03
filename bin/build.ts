@@ -6,7 +6,8 @@ import { ActorSourceType, ApifyClient } from 'apify-client';
 
 import { getCurrentBranch, normalizeRepoUrl, resolveRepoUrl } from './git.js';
 import { logger } from './logger.js';
-import type { ActorConfig, BuildData, DryRunPlan } from './types.js';
+import type { BuildTarget } from './stdin-input.js';
+import type { ActorConfig, BuildData, DryRunPlan, ExistingBuild } from './types.js';
 
 type BuildPrActorOptions = {
     versionNumber: string;
@@ -275,6 +276,18 @@ export class ApifyBuilder {
         }
     };
 
+    /**
+     * Why an existing build can't run the tests, or undefined when it can: it must still exist (`delete-old-builds`
+     * deletes old ones), have succeeded, and belong to this Actor. Which build to pass is the caller's choice.
+     */
+    whyBuildIsUnusable = async (build: Exclude<ExistingBuild, 'default'>): Promise<string | undefined> => {
+        const found = await this.apifyClient.build(build.buildId).get();
+        if (!found) return `build ${build.buildNumber} (${build.buildId}) no longer exists`;
+        if (found.status !== 'SUCCEEDED') return `build ${build.buildNumber} has status ${found.status}`;
+        if (found.actId !== build.actorRawId) return `build ${build.buildId} belongs to another Actor`;
+        return undefined;
+    };
+
     waitForBuildToFinish = async (buildId: string): Promise<ApifyClientTypes.Build> => {
         const build = await this.apifyClient.build(buildId).waitForFinish();
         const versionNumber = build.buildNumber;
@@ -301,10 +314,10 @@ export class ApifyBuilder {
         new ApifyBuilder(new ApifyClient({ token }), actorFullName);
 
     static fromActorConfig = (actorConfig: ActorConfig): ApifyBuilder => {
-        const { actorFullName, tokenEnvVar } = actorConfig;
-        const token = process.env[tokenEnvVar];
+        const { actorFullName, buildTokenEnvVar } = actorConfig;
+        const token = process.env[buildTokenEnvVar];
         if (!token) {
-            throw new Error(`Env var ${tokenEnvVar} is not set (needed for actor "${actorFullName}").`);
+            throw new Error(`Env var ${buildTokenEnvVar} is not set (needed for actor "${actorFullName}").`);
         }
         const apifyClient = new ApifyClient({ token });
         return new ApifyBuilder(apifyClient, actorFullName);
@@ -312,7 +325,6 @@ export class ApifyBuilder {
 
     /**
      * Deletes build of all versions. Apify API doesn't allow to delete default build and we explicitly skip it
-     * We delete devel builds faster because we used the for every PR until recently so just to get rid of them faster
      */
     async deleteOldBuilds({ dryRun, daysBack }: { dryRun: boolean; daysBack?: number }): Promise<void> {
         // Even though we don't version our current Actors, if we ever such Actors to GitHub CI, we would accidentally delete old supported versions
@@ -337,12 +349,8 @@ export class ApifyBuilder {
         // We don't want to be too short because we might to debug something
         // but also not too long because it increases the risk of users using outdated versions
         const DEFAULT_DAYS_BACK_PROD_VERSIONS = 30;
-        const DEFAULT_DAYS_BACK_DEVEL = 7;
 
         const actorInfo = await this.getActorInfo();
-
-        // A build tagged 'devel' is kept for DEFAULT_DAYS_BACK_DEVEL only. Remove this once no Actor has the tag
-        const taggedDevelBuildNumber: string | undefined = actorInfo.taggedBuilds!.devel?.buildNumber;
 
         const allTags = Object.keys(actorInfo.taggedBuilds ?? {});
         const protectedTags = allTags.filter((tag) => PROTECTED_TAGS_PREFIX.some((prefix) => tag.startsWith(prefix)));
@@ -358,7 +366,6 @@ export class ApifyBuilder {
 
         const daysBackProd = daysBack ?? DEFAULT_DAYS_BACK_PROD_VERSIONS;
         const daysAgoUnixProd = Date.now() - daysBackProd * 24 * 60 * 60 * 1000;
-        const daysAgoUnixDevel = Date.now() - DEFAULT_DAYS_BACK_DEVEL * 24 * 60 * 60 * 1000;
 
         // Fixing API client missing buildNumber field
         type CorrectBuildColletionItem = (typeof items)[0] & { buildNumber: string };
@@ -381,15 +388,6 @@ export class ApifyBuilder {
                 return false;
             }
 
-            if (taggedDevelBuildNumber && build.buildNumber === taggedDevelBuildNumber) {
-                const shouldDeleteDevelBuild = build.startedAt.getTime() < daysAgoUnixDevel;
-                if (shouldDeleteDevelBuild) {
-                    logger.info(
-                        `[DELETE OLD BUILDS][${this.actorFullName}]: Removing olf devel build ${taggedDevelBuildNumber}.`,
-                    );
-                }
-                return shouldDeleteDevelBuild;
-            }
             return build.startedAt.getTime() < daysAgoUnixProd;
         });
 
@@ -577,6 +575,74 @@ export const buildActors = async ({ actorConfigs, repoUrl, ...options }: BuildAc
         actorConfigs,
         branch: await getCurrentBranch(),
     });
+};
+
+/** A build that `build` prints: a new or reused one, or `{ actorFullName }` alone for the Actor's default build. */
+type BuildResult = BuildData | { actorFullName: string };
+
+/**
+ * The existing build of each Actor that has one. An Actor listed several times keeps it only when every entry names
+ * the same build: entries that differ, e.g. one without a build, are a conflict, and the Actor is built from scratch.
+ * get-affected-actors never lists an Actor in both functionallyChangedActors and testChangedActors, so a conflict
+ * guards against a bug there (or a hand-made input) that resolves the same Actor differently in the two lists. A new
+ * build is always correct, while reusing the wrong build would test old code.
+ */
+const resolveExistingBuilds = (targets: BuildTarget[]): Map<string, ExistingBuild> => {
+    const entriesByActor = new Map<string, BuildTarget[]>();
+    for (const target of targets) {
+        entriesByActor.set(target.actorFullName, [...(entriesByActor.get(target.actorFullName) ?? []), target]);
+    }
+    const existingBuilds = new Map<string, ExistingBuild>();
+    for (const [actorFullName, entries] of entriesByActor) {
+        const builds = new Set(entries.map(({ build }) => JSON.stringify(build ?? null)));
+        if (builds.size > 1) {
+            logger.info(`[${actorFullName}]: Building, since it is listed with different builds`);
+            continue;
+        }
+        if (entries[0].build) existingBuilds.set(actorFullName, entries[0].build);
+    }
+    return existingBuilds;
+};
+
+/**
+ * Builds the given Actors like `buildActors`, except those listed with an existing `build` (see testChangedActors of
+ * get-affected-actors). Those reuse it: `default` passes through as `{ actorFullName }`, which `test` runs on the
+ * default build, and a stored build passes through while it still exists and succeeded. A stored build that can't be
+ * used any more is replaced by a new build. An Actor listed with different builds, e.g. once without one, is built.
+ */
+export const buildOrReuseActors = async ({
+    targets,
+    actorConfigs,
+    ...options
+}: BuildActorsOptions & { targets: BuildTarget[] }): Promise<BuildResult[] | DryRunPlan<GitBuildPlan>> => {
+    const existingBuilds = resolveExistingBuilds(targets);
+
+    const reused: BuildResult[] = [];
+    const toBuild: ActorConfig[] = [];
+    for (const actorConfig of actorConfigs) {
+        const { actorFullName } = actorConfig;
+        const existing = existingBuilds.get(actorFullName);
+        if (existing === undefined) {
+            toBuild.push(actorConfig);
+        } else if (existing === 'default') {
+            logger.info(`[${actorFullName}]: Not building, the tests run on the default build`);
+            reused.push({ actorFullName });
+        } else {
+            const reason = await ApifyBuilder.fromActorConfig(actorConfig).whyBuildIsUnusable(existing);
+            if (reason) {
+                logger.info(`[${actorFullName}]: Building again, since ${reason}`);
+                toBuild.push(actorConfig);
+            } else {
+                logger.info(`[${actorFullName}]: Not building, reusing build ${existing.buildNumber}`);
+                reused.push({ actorFullName, ...existing });
+            }
+        }
+    }
+
+    const built = await buildActors({ ...options, actorConfigs: toBuild });
+    // A dry run plans only the builds; it logged the reused ones above
+    if (!Array.isArray(built)) return built;
+    return [...reused, ...built];
 };
 
 export const deleteOldBuilds = async (actorConfigs: ActorConfig[], { dryRun }: { dryRun: boolean }) => {

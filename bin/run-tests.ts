@@ -1,37 +1,63 @@
 import { spawn } from 'node:child_process';
-import { existsSync } from 'node:fs';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import process from 'node:process';
 import { createInterface } from 'node:readline';
 
-import { withActorIds } from './actor-ids.js';
+import { withTestTokens } from './actor-ids.js';
+import { assertSupportedLib, findPackageDir, readPackageJson } from './lib-compat.js';
 import { logger } from './logger.js';
 import type { TestTarget } from './stdin-input.js';
-import { failedRunReport, logTestReport, type TestReport, toTestReport, type VitestJsonReport } from './test-report.js';
+import { resolveTestFilesGlob } from './test-files-glob.js';
+import {
+    failedRunReport,
+    logTestReport,
+    requireTestsToRun,
+    type TestReport,
+    toTestReport,
+    type VitestJsonReport,
+} from './test-report.js';
+import { readTestTokenEnvVars } from './utils/config/load-config.js';
 
 /**
- * Finds the vitest the repository installed, the way Node would resolve it from `cwd`. The CLI ships as a bundle
- * that runs outside the repository's `node_modules`, so the tests keep the vitest (and the lib) version the
- * repository locked. Read from `package.json` because vitest's exports don't expose its bin.
+ * Finds the vitest the repository installed. The CLI ships as a bundle that runs outside the repository's
+ * `node_modules`, so the tests keep the vitest (and the lib) version the repository locked. Read from `package.json`
+ * because vitest's exports don't expose its bin.
  */
 const resolveVitestBin = async (cwd: string): Promise<string> => {
-    for (let dir = path.resolve(cwd); ; dir = path.dirname(dir)) {
-        const packageDir = path.join(dir, 'node_modules', 'vitest');
-        if (existsSync(path.join(packageDir, 'package.json'))) {
-            const { bin } = JSON.parse(await fs.readFile(path.join(packageDir, 'package.json'), 'utf8'));
-            return path.join(packageDir, typeof bin === 'string' ? bin : bin.vitest);
-        }
-        if (path.dirname(dir) === dir) {
-            throw new Error(`vitest is not installed in ${cwd}, install the repository's dependencies first`);
-        }
+    const packageDir = findPackageDir(cwd, 'vitest');
+    if (!packageDir) throw new Error(`vitest is not installed in ${cwd}, install the repository's dependencies first`);
+    const { bin } = await readPackageJson(packageDir);
+    return path.join(packageDir, typeof bin === 'string' ? bin : bin.vitest);
+};
+
+/**
+ * Turns the glob into vitest filters. Vitest filters are parts of a file path, not globs, so the glob is resolved here.
+ * The filters are the folders that hold only matched files and the other matched files one by one, so the command
+ * line stays short. They go to vitest as absolute paths. Vitest also matches their path relative to the root anywhere
+ * in a test file's path, so a copy at `dist/test/platform/a.test.ts` would run too. Vitest doesn't exclude `dist`
+ * by default, so `test` excludes it, see `runTests`.
+ */
+const resolveVitestFilters = async (testFilesGlob: string, cwd: string): Promise<string[]> => {
+    const { files, paths } = await resolveTestFilesGlob(testFilesGlob, cwd);
+    // Without filters vitest would run every test of the repo
+    if (files.length === 0) {
+        throw new Error(
+            `No files match --test-files-glob "${testFilesGlob}". The glob is relative to the repo root, e.g. "test/platform/**".`,
+        );
     }
+    logger.info(`Running the ${files.length} file(s) that match --test-files-glob "${testFilesGlob}"`);
+    logger.debug(`Files: ${files.join(', ')}`);
+    // Vitest compares against real paths, and cwd can be a symlink (e.g. /tmp on macOS). join keeps a folder's
+    // trailing slash, which stops `test/platform/daily/` from also matching `test/platform/daily-without-pr/`.
+    const root = await fs.realpath(cwd);
+    return paths.map((filePath) => path.join(root, filePath));
 };
 
 interface RunTestsOptions {
-    /** Vitest file filters, e.g. `test/platform/core` */
-    filters: string[];
+    /** Glob from the repo root (`cwd`) of the test files to run, e.g. `test/platform/**` */
+    testFilesGlob: string;
     /** The Actors to test, each with its build or, without one, its default build */
     targets: TestTarget[];
     /** Keeps vitest's own JSON report there, e.g. to upload it */
@@ -47,19 +73,17 @@ interface RunTestsOptions {
  * an error: the report is how the failure gets to `notify`.
  */
 export const runTests = async ({
-    filters,
+    testFilesGlob,
     targets,
     vitestOutputFile,
     reporters = [],
     cwd = process.cwd(),
 }: RunTestsOptions): Promise<TestReport> => {
-    // Without it the lib skips every platform test, and a run that tested nothing would pass
-    if (!process.env.TESTER_APIFY_TOKEN) {
-        throw new Error('TESTER_APIFY_TOKEN is not set. The platform tests need it to run the Actors.');
-    }
     const vitestBin = await resolveVitestBin(cwd);
-    // A test only runs when the ID it names its Actor by is listed, so each Actor gets both its full name and raw ID
-    const actorBuilds = await withActorIds(targets);
+    await assertSupportedLib(cwd);
+    const vitestFilters = await resolveVitestFilters(testFilesGlob, cwd);
+    // Each Actor's tests run with the token the config names for it
+    const actorBuilds = withTestTokens(targets, { testTokenEnvVars: await readTestTokenEnvVars() });
 
     const tempDir = vitestOutputFile ? null : await fs.mkdtemp(path.join(os.tmpdir(), 'apify-test-tools-'));
     const outputFile = path.resolve(cwd, vitestOutputFile ?? path.join(tempDir!, 'vitest-report.json'));
@@ -70,18 +94,19 @@ export const runTests = async ({
     const env = { ...process.env };
     // Vitest writes to a pipe, so it would drop colors that the terminal it ends up in shows
     if (process.stderr.isTTY && env.FORCE_COLOR === undefined && env.NO_COLOR === undefined) env.FORCE_COLOR = '1';
-    // The lib runs the tests of the Actors listed here, each on the build given, or on its default build without one
+    // The lib runs the tests of the Actors listed here, each on the build given, or on its default build without one,
+    // with the token in the env var named with it
     env.ACTOR_BUILDS = JSON.stringify(actorBuilds);
     const described = actorBuilds.map(
-        ({ actorFullName, actorRawId, buildNumber }) =>
-            `${actorFullName ?? actorRawId} (${buildNumber ?? 'default build'})`,
+        ({ actorFullName, buildNumber, testTokenEnvVar }) =>
+            `${actorFullName} (${buildNumber ?? 'default build'}, ${testTokenEnvVar ?? 'no own token'})`,
     );
     logger.info(`Testing ${targets.length} Actor(s): ${described.join(', ') || 'none'}`);
 
     const args = [
         vitestBin,
         'run',
-        ...filters,
+        ...vitestFilters,
         '--reporter=default',
         '--reporter=json',
         ...reporters.map((reporter) => `--reporter=${reporter}`),
@@ -90,6 +115,9 @@ export const runTests = async ({
         '--maxConcurrency=20',
         '--fileParallelism',
         '--maxWorkers=100',
+        // The filters match a compiled copy of the tests too, which vitest doesn't exclude on its own.
+        // Added to the repository's own `exclude`, not in place of it.
+        '--exclude=**/dist/**',
     ];
     logger.debug(`Running vitest: ${args.join(' ')}`);
 
@@ -106,7 +134,7 @@ export const runTests = async ({
             logTestReport(report);
             return report;
         }
-        const report = toTestReport(vitestReport, { cwd, exitCode });
+        const report = requireTestsToRun(toTestReport(vitestReport, { cwd, exitCode }), actorBuilds);
         logTestReport(report);
         return report;
     } finally {

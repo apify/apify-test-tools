@@ -3,7 +3,7 @@ import type { ActorConfig } from '../../types.js';
 import { safeReadJsonObjectFile } from '../json-file.js';
 import { ExistingFile, type RelativeDir } from '../path/repo-relative.js';
 import { readActorJson } from './actor-json.js';
-import { parseConfigFile, parseResolvedConfigFile } from './parser.js';
+import { parseConfigFile, parseRepoSettings, parseResolvedConfigFile, type RepoSettings } from './parser.js';
 import type { ResolvedActorConfig, ValidatedActorConfig } from './structures/base.js';
 
 export const CONFIG_FILE_NAME = 'apify-test-tools.config.json';
@@ -52,9 +52,9 @@ const readConfigFileContents = async (): Promise<Record<string, unknown>> => {
         case 'invalid-json':
             // TODO: support .jsonc
             throw new Error(`Config file "${CONFIG_FILE_NAME}" contains invalid JSON and cannot be parsed.`);
-        // Valid JSON that isn't an object can't carry an "actors" array either.
+        // Valid JSON that isn't an object can't carry a mode and its Actors either.
         case 'not-an-object':
-            throw new Error(`Config file "${CONFIG_FILE_NAME}" must have an "actors" array at the top level.`);
+            throw new Error(`Config file "${CONFIG_FILE_NAME}" must be a JSON object with a "mode".`);
         default:
             throw new Error(
                 `Config file "${CONFIG_FILE_NAME}" not found in the current directory. ` +
@@ -90,7 +90,8 @@ export const loadActorConfig = (entry: ValidatedActorConfig): ActorConfig => {
     return {
         actorFullName: entry.actorFullName,
         folder: entry.folder,
-        tokenEnvVar: entry.tokenEnvVar,
+        buildTokenEnvVar: entry.buildTokenEnvVar,
+        testTokenEnvVar: entry.testTokenEnvVar,
         actorJson,
         dockerContextDir,
         contextPaths,
@@ -117,12 +118,22 @@ type PathlessConfig = Omit<ResolvedActorConfig, 'folder' | 'overrideActorContext
 export const readBaseConfigFile = async () => {
     const rawFileContents = await readConfigFileContents();
     return parseResolvedConfigFile(rawFileContents).map(
-        ({ actorFullName, tokenEnvVar }) =>
+        ({ actorFullName, buildTokenEnvVar, testTokenEnvVar }) =>
             // using `satisfies` here instead of return type annotation
             // so its not shown as `PathlessConfig` type on output or IDE, but the expanded form
             ({
                 actorFullName,
-                tokenEnvVar,
+                buildTokenEnvVar,
+                testTokenEnvVar,
             }) satisfies PathlessConfig,
     );
+};
+
+/** The settings for the whole repository, such as `platformTestsGlob`, with their defaults filled in. */
+export const readRepoSettings = async (): Promise<RepoSettings> => parseRepoSettings(await readConfigFileContents());
+
+/** The env var each Actor's platform tests run with, by full name. `test` needs no local paths for it. */
+export const readTestTokenEnvVars = async (): Promise<Map<string, string>> => {
+    const baseConfigs = await readBaseConfigFile();
+    return new Map(baseConfigs.map(({ actorFullName, testTokenEnvVar }) => [actorFullName, testTokenEnvVar]));
 };

@@ -16,7 +16,7 @@ name: 'Platform tests: Claude failure investigation'
 #
 # jobs:
 #     platformTestsCore:
-#         uses: apify/apify-test-tools/.github/workflows/public_platform-tests.yaml@workflows-v0
+#         uses: apify/apify-test-tools/.github/workflows/public_platform-tests.yaml@workflows-v1
 #         with:
 #             test-files-glob: 'test/platform/hourly/**'
 #             report-slack-channel: '#notif-my-repo'
@@ -28,7 +28,7 @@ name: 'Platform tests: Claude failure investigation'
 #     handle-failure:
 #         needs: platformTestsCore
 #         if: ${{ failure() }}
-#         uses: apify/apify-test-tools/.github/workflows/public_platform-tests-claude-investigate-and-fix.yaml@workflows-v0
+#         uses: apify/apify-test-tools/.github/workflows/public_platform-tests-claude-investigate-and-fix.yaml@workflows-v1
 #         secrets:
 #             ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
 #             # The token the tests ran the Actors with, so Claude can read the failing run
@@ -115,7 +115,7 @@ on:
                     Apify token for investigating the failing run — reading it, its log and its storages — and
                     re-running it to measure how often the failure happens. Runs are private to the account that
                     started them, so pass the token the tests ran the Actor with: its `testTokenEnvVar` from
-                    apify-test-tools.config.json, which is its `tokenEnvVar` unless the config names another.
+                    apify-test-tools.config.json.
             REDASH_API_KEY:
                 required: false
                 description: Redash API key for measuring the failure's impact — affected runs, high-touch customers and revenue — from Snowflake.

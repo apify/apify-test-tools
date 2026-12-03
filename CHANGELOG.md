@@ -3,7 +3,27 @@
 All notable changes to this project will be documented in this file.
 
 <!-- git-cliff-unreleased-start -->
-## 0.10.2 - **not yet released**
+## 0.11.1 - **not yet released**
+
+### 🚀 Features
+
+- **cli-test:** Fail when no test ran although Actors were given ([#248](https://github.com/apify/apify-test-tools/pull/248)) ([7f5ac67](https://github.com/apify/apify-test-tools/commit/7f5ac67fe7dab6e12fdbd1d21542c78d26d9cd2a)) by [@metalwarrior665](https://github.com/metalwarrior665)
+- Add per-Actor test tokens support - enables server mode testing ([#240](https://github.com/apify/apify-test-tools/pull/240)) ([1081f01](https://github.com/apify/apify-test-tools/commit/1081f01aa471d716e647f1955b3755909d4ee13d)) by [@metalwarrior665](https://github.com/metalwarrior665)
+- **workflows:** Skip rebuilds for test-only changes on PRs ([#241](https://github.com/apify/apify-test-tools/pull/241)) ([c78355d](https://github.com/apify/apify-test-tools/commit/c78355d84d0d48feedc0189bba2c06644db5fad4)) by [@metalwarrior665](https://github.com/metalwarrior665), closes [#1](https://github.com/apify/apify-test-tools/issues/1), [#176](https://github.com/apify/apify-test-tools/issues/176)
+- **workflows:** Record who humanizes new investigate-and-fix issues ([#253](https://github.com/apify/apify-test-tools/pull/253)) ([7df9c6f](https://github.com/apify/apify-test-tools/commit/7df9c6f3b6adbed5ffc8acbc40e0245373433c58)) by [@poshengchiang](https://github.com/poshengchiang)
+- Target standby builds directly with X-Actor-Build ([#233](https://github.com/apify/apify-test-tools/pull/233)) ([5fb376f](https://github.com/apify/apify-test-tools/commit/5fb376fe60dadbe5bbb3e9505e60badb8bfc9b71)) by [@JuanGalilea](https://github.com/JuanGalilea)
+- **lib:** Rename standby to server interface ([#263](https://github.com/apify/apify-test-tools/pull/263)) ([dcfce8e](https://github.com/apify/apify-test-tools/commit/dcfce8e8d246929ab1af0dcd925ce57152169928)) by [@metalwarrior665](https://github.com/metalwarrior665)
+
+### 🐛 Bug Fixes
+
+- **test/cli-compile:** Handle SIGTERM SIGINT etc without leaving trash behind ([#250](https://github.com/apify/apify-test-tools/pull/250)) ([41d9237](https://github.com/apify/apify-test-tools/commit/41d923769a1747979b6ad3df7765361b69ee9fbc)) by [@JuanGalilea](https://github.com/JuanGalilea)
+- Use actor.json links for change detection and changelogs ([#232](https://github.com/apify/apify-test-tools/pull/232)) ([4498c94](https://github.com/apify/apify-test-tools/commit/4498c9440ce6ab8d80c53b1450f2afb1b746462e)) by [@JuanGalilea](https://github.com/JuanGalilea), closes [#229](https://github.com/apify/apify-test-tools/issues/229)
+- **get-affected-actors:** Accept refs such as HEAD~1 in --since ([#258](https://github.com/apify/apify-test-tools/pull/258)) ([d251d14](https://github.com/apify/apify-test-tools/commit/d251d148532fe6eca469ebcec258c5c6302bbae7)) by [@harshmaur](https://github.com/harshmaur), closes [#256](https://github.com/apify/apify-test-tools/issues/256)
+- **get-affected-actors:** Match file entries in overrideActorContext ([#259](https://github.com/apify/apify-test-tools/pull/259)) ([416c022](https://github.com/apify/apify-test-tools/commit/416c022d4082c4a7cf89ca50787fa58e4af90843)) by [@harshmaur](https://github.com/harshmaur), closes [#257](https://github.com/apify/apify-test-tools/issues/257)
+
+
+<!-- git-cliff-unreleased-end -->
+## [0.11.0](https://github.com/apify/apify-test-tools/releases/tag/v0.11.0) (2026-11-10)
 
 ### 🚀 Features
 
@@ -18,6 +38,7 @@ All notable changes to this project will be documented in this file.
 - Add impact &amp; priority assessment to claude investigator ([#216](https://github.com/apify/apify-test-tools/pull/216)) ([fd16622](https://github.com/apify/apify-test-tools/commit/fd16622b910ec6e9b5515ea0bd26b0a41c22bd23)) by [@foxt451](https://github.com/foxt451), closes [#208](https://github.com/apify/apify-test-tools/issues/208)
 - Stale issue&#x2F;pr workflow ([#236](https://github.com/apify/apify-test-tools/pull/236)) ([aff1fa7](https://github.com/apify/apify-test-tools/commit/aff1fa778adb846a60fdacdd26aa13a71729613d)) by [@JuanGalilea](https://github.com/JuanGalilea), closes [#35](https://github.com/apify/apify-test-tools/issues/35)
 - **workflows:** [**breaking**] Skip Slack when report-slack-channel is empty ([#238](https://github.com/apify/apify-test-tools/pull/238)) ([9a15b56](https://github.com/apify/apify-test-tools/commit/9a15b56de9ca42fb5ea753dc478116f9cd9c2c94)) by [@metalwarrior665](https://github.com/metalwarrior665)
+- [**breaking**] Repo-root test-files-glob, platformTestsGlob in the config, and drop subtest ([#239](https://github.com/apify/apify-test-tools/pull/239)) ([640bc97](https://github.com/apify/apify-test-tools/commit/640bc97d9f16cfa07501bc4eae400cd2b1bd0c9c)) by [@metalwarrior665](https://github.com/metalwarrior665), closes [#192](https://github.com/apify/apify-test-tools/issues/192)
 
 ### 🐛 Bug Fixes
 
@@ -29,6 +50,7 @@ All notable changes to this project will be documented in this file.
 - **cli-test:** Look up actor raw IDs for tests that reference them ([#234](https://github.com/apify/apify-test-tools/pull/234)) ([315baf4](https://github.com/apify/apify-test-tools/commit/315baf495dae984cbcd7056a101935536d7b0011)) by [@metalwarrior665](https://github.com/metalwarrior665)
 - **cli-test:** Warn instead of failing on Actors the tester token can&#x27;t see ([#237](https://github.com/apify/apify-test-tools/pull/237)) ([1d339ab](https://github.com/apify/apify-test-tools/commit/1d339ab04d3190191cffa3766e86a7c74c309985)) by [@metalwarrior665](https://github.com/metalwarrior665)
 - **run-with-apify-token:** Support all config modes ([#219](https://github.com/apify/apify-test-tools/pull/219)) ([4b9e95b](https://github.com/apify/apify-test-tools/commit/4b9e95b8328144eb77805ddd7ae1176ee14b84dc)) by [@JuanGalilea](https://github.com/JuanGalilea)
+- **cli-test:** Run the platform tests of repos on lib versions before 0.10.0 ([#246](https://github.com/apify/apify-test-tools/pull/246)) ([6ee7460](https://github.com/apify/apify-test-tools/commit/6ee7460bb2c1fe611a96ad4e4cac8dc5cb9a7931)) by [@metalwarrior665](https://github.com/metalwarrior665)
 
 ### 🚜 Refactor
 
@@ -36,7 +58,6 @@ All notable changes to this project will be documented in this file.
 - [**breaking**] Remove legacy get-commits, get-latest-commit and get-changed-files ([#228](https://github.com/apify/apify-test-tools/pull/228)) ([d254a6d](https://github.com/apify/apify-test-tools/commit/d254a6dd14ac9cb027a26ec73ca20a6ee10460ec)) by [@metalwarrior665](https://github.com/metalwarrior665)
 
 
-<!-- git-cliff-unreleased-end -->
 ## [0.10.1](https://github.com/apify/apify-test-tools/releases/tag/v0.10.1) (2026-10-13)
 
 ### 🚀 Features

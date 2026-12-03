@@ -26,7 +26,9 @@ describe('createStartRunFn()', () => {
         } as ActorClient);
 
         // Act
-        await createStartRunFn(testContext, async () => ({ actorId: '123' }))({ input: {} });
+        await createStartRunFn(new ApifyClient({ token: 'fake-token' }), testContext, async () => ({
+            actorId: '123',
+        }))({ input: {} });
 
         // Assert
         expect(actorCallMock).toHaveBeenCalledTimes(1);
@@ -44,7 +46,9 @@ describe('createStartRunFn()', () => {
         } as ActorClient);
 
         // Act
-        await createStartRunFn(testContext, async () => ({ actorId: '123' }))({ input: {} });
+        await createStartRunFn(new ApifyClient({ token: 'fake-token' }), testContext, async () => ({
+            actorId: '123',
+        }))({ input: {} });
 
         // Assert
         expect(actorCallMock).toHaveBeenCalledTimes(1);

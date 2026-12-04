@@ -225,12 +225,16 @@ export class ApifyBuilder {
     };
 
     /**
-     * Builds the zipped source as the local-source version, the way `apify push` does: inline SOURCE_FILES are capped
-     * at ~9 MB, so the zip goes through the Actor's source key-value store. `version` adds fields to that version.
+     * Builds the zipped source as the local-source version, the way `apify push` does, and waits for the build:
+     * inline SOURCE_FILES are capped at ~9 MB, so the zip goes through the Actor's source key-value store. `version`
+     * adds fields to that version.
      *
      * A build takes whatever the version points at when it starts, and the version is shared by everyone building
      * this Actor from local source. So the build's own record of its source is checked afterwards, and the version
      * is pointed back and built again if somebody else's update got in between.
+     *
+     * The zip is deleted once the build is over, whichever way it ended. Its signed URL stays on the version and the
+     * build, where the owner's token can read it, and nothing needs the source after the build.
      */
     buildFromLocalSource = async (
         zip: Buffer,
@@ -247,32 +251,44 @@ export class ApifyBuilder {
             sourceType: ActorSourceType.Tarball,
         } as ApifyClientTypes.ActorVersion;
 
-        for (let attempt = 1; ; attempt++) {
-            // Only the first attempt can trust the caller's `actorInfo`: after it the version surely exists.
-            const buildData = await this.createVersionAndBuild(
-                LOCAL_SOURCE_VERSION_NUMBER,
-                actorVersion,
-                false,
-                attempt === 1 ? actorInfo : undefined,
-            );
-            const build = (await this.apifyClient.build(buildData.buildId).get()) as
-                | { actVersion?: { tarballUrl?: string } }
-                | undefined;
-            if (build?.actVersion?.tarballUrl?.includes(`/records/${key}`)) return buildData;
-
-            logger.warn(`[${this.actorFullName}]: build ${buildData.buildNumber} took another source, building again`);
-            await this.apifyClient
-                .build(buildData.buildId)
-                .abort()
-                .catch(() => undefined);
-            if (attempt === MAX_LOCAL_BUILD_ATTEMPTS) {
-                throw new Error(
-                    `[${this.actorFullName}] Version ${LOCAL_SOURCE_VERSION_NUMBER} kept being changed by other builds ` +
-                        `from local source, gave up after ${MAX_LOCAL_BUILD_ATTEMPTS} attempts.`,
+        try {
+            for (let attempt = 1; ; attempt++) {
+                // Only the first attempt can trust the caller's `actorInfo`: after it the version surely exists.
+                const buildData = await this.createVersionAndBuild(
+                    LOCAL_SOURCE_VERSION_NUMBER,
+                    actorVersion,
+                    false,
+                    attempt === 1 ? actorInfo : undefined,
                 );
+                const build = (await this.apifyClient.build(buildData.buildId).get()) as
+                    | { actVersion?: { tarballUrl?: string } }
+                    | undefined;
+                if (build?.actVersion?.tarballUrl?.includes(`/records/${key}`)) {
+                    await this.waitForBuildToFinish(buildData.buildId);
+                    return buildData;
+                }
+
+                logger.warn(
+                    `[${this.actorFullName}]: build ${buildData.buildNumber} took another source, building again`,
+                );
+                await this.apifyClient
+                    .build(buildData.buildId)
+                    .abort()
+                    .catch(() => undefined);
+                if (attempt === MAX_LOCAL_BUILD_ATTEMPTS) {
+                    throw new Error(
+                        `[${this.actorFullName}] Version ${LOCAL_SOURCE_VERSION_NUMBER} kept being changed by other ` +
+                            `builds from local source, gave up after ${MAX_LOCAL_BUILD_ATTEMPTS} attempts.`,
+                    );
+                }
+                // Builders that collided would collide again if they all came straight back, so they spread out.
+                await setTimeout(Math.random() * 2000 * attempt);
             }
-            // Builders that collided would collide again if they all came straight back, so they spread out.
-            await setTimeout(Math.random() * 2000 * attempt);
+        } finally {
+            const storeClient = await this.getSourceStore(actorInfo);
+            await storeClient.deleteRecord(key).catch((error: unknown) => {
+                logger.warn(`[${this.actorFullName}]: could not delete the source zip ${key}: ${error}`);
+            });
         }
     };
 

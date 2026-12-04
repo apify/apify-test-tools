@@ -189,9 +189,7 @@ const build = async (actor: DefinedActor): Promise<BuildData> => {
     const builder = ApifyBuilder.fromToken(token, actorFullName);
     const envVars = Object.entries(actor.env ?? {}).map(([name, value]) => ({ name, value, isSecret: true }));
 
-    const buildData = await builder.buildFromLocalSource(zip, { version: { buildTag: 'latest', envVars } });
-    await builder.waitForBuildToFinish(buildData.buildId);
-    return buildData;
+    return builder.buildFromLocalSource(zip, { version: { buildTag: 'latest', envVars } });
 };
 
 /**
@@ -211,7 +209,10 @@ export const buildActor = async (actor: DefinedActor): Promise<BuildData> => {
     return started;
 };
 
-/** Deletes the ad-hoc Actor's builds and source zips older than `BUILD_RETENTION_DAYS`. Recent ones stay for comparing runs. */
+/**
+ * Deletes the ad-hoc Actor's builds older than `BUILD_RETENTION_DAYS`; recent ones stay for comparing runs. Also
+ * source zips of that age, which only an interrupted build leaves behind.
+ */
 export const pruneBuilds = async (actor: DefinedActor): Promise<void> => {
     // Absent when no test ran the Actor or its build failed; either way there is nothing new to weigh against.
     const started = builds.get(actor.name);

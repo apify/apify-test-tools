@@ -311,20 +311,34 @@ jobs:
 
 ## `public_platform-tests-claude-investigate-and-fix.yaml`
 
-Optional. Call it after a failed platform test job. It runs in two stages:
+Optional. Call it after a failed platform test job. It runs in these stages:
 
-1. **Deduplication** — a first check, on Sonnet by default, reads the failing tests from the run's test report, works
-   out what actually broke, and checks whether open issues already cover it. The tests overlap a lot, so it judges by
-   root cause, not by test. It can read the failing runs on the Apify platform, but has no Redash access, and on
-   GitHub it can only read issues. A match counts only if it is an open issue. Each covering issue gets the run
-   recorded in one comment that keeps a count and links to the latest runs, updated in place so subscribers aren't
-   notified every time. If open issues cover everything, the job stops here, so a known bug isn't investigated in full
-   on every scheduled run.
-2. **Investigation** — otherwise the main model investigates what isn't covered: the test logs, recent workflow runs,
+1. **Known failures** — a script, with no model, matches each failing test to open issues by its failure signature: a
+   hash of the test name and its first failure line, with numbers other than status and exit codes, IDs, URLs and times
+   stripped. Issues keep the signatures of the failures they cover in a hidden `<!-- platform-test-signatures [...] -->`
+   comment at the end of their body; keep it when editing an issue, or its failures go through the deduplication again.
+   In a public repo only issues opened by a bot or by the repo's owners, members or collaborators count, so nobody else
+   can plant signatures. If every failure matches, the covering issues get the run recorded and the job stops here.
+   Closing an issue stops it matching, so a regression is investigated again; deleting a signature from the comment does
+   the same for one failure.
+2. **Deduplication** — for the failures that matched nothing, a first check, on Sonnet by default, reads the failing
+   tests from the run's test report, works out what actually broke, and checks whether open issues already cover it.
+   The tests overlap a lot, so it judges by root cause, not by test. It can read the failing runs on the Apify
+   platform, but has no Redash access, and on GitHub it can only read issues. A match counts only if it is an open
+   issue. Each covering issue gets the run recorded in one comment that keeps a count and links to the latest runs,
+   updated in place so subscribers aren't notified every time. If open issues cover everything, the job stops here, so
+   a known bug isn't investigated in full on every scheduled run.
+3. **Investigation** — otherwise the main model investigates what isn't covered: the test logs, recent workflow runs,
    and the failing run on the Apify platform (its log, dataset and key-value store). It opens a GitHub issue with its
    findings and labels it `claude`.
+4. **Signatures** — each failure that matched nothing in stage 1 is recorded on the issue the deduplication named for
+   its test, or else on the issue the investigation opened, so the next run matches it in stage 1. When the
+   deduplication named an issue without saying which tests it covers or named a test the report doesn't have, or
+   several failures share a test name, like errors outside the tests, those failures aren't recorded and go through
+   the deduplication again next time.
 
-If the deduplication can't give an answer, e.g. the run has no test report or the model fails, the investigation runs.
+If the signature match or the deduplication can't give an answer, e.g. the run has no test report or the model fails,
+the next stage runs.
 
 | Input                | Type   | Default    | Description                                                                                                                                              |
 | -------------------- | ------ | ---------- | -------------------------------------------------------------------------------------------------------------------------------------------------------- |

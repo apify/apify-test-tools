@@ -12,7 +12,12 @@ import type { ACTOR_PERMISSION_LEVEL } from '@apify/consts';
 
 import { ApifyBuilder } from '../bin/build.js';
 import { type ActorSource, type SourceStep } from '../bin/from-local-files/actor-source.js';
+import { logger } from '../bin/logger.js';
 import type { BuildData } from '../bin/types.js';
+
+// The builder reports every build's progress, which the CLI wants and a test run doesn't: it would land between
+// the lines of vitest's own output. Warnings and failed builds' logs still come through.
+logger.setLevel('warn');
 
 const execFileAsync = promisify(execFile);
 

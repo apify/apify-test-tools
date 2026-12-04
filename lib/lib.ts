@@ -135,8 +135,8 @@ export interface StartAdHocRun<T> {
  * e.g. to read storages the run left elsewhere.
  *
  * @param actor - The Actor's full name, `owner/name`, e.g. `"apify/web-scraper"`, or an Actor from `defineActor`.
- * Such an ad-hoc Actor always runs: it is built from its source on the first `run`, and its builds and uploaded
- * sources older than three days are deleted after the file's tests.
+ * Such an ad-hoc Actor always runs: it is built from its source on the first `run`, and its builds older than
+ * three days are deleted after the file's tests.
  */
 export function testActor<T>(
     actor: DefinedActor,

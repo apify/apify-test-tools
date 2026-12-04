@@ -383,6 +383,7 @@ describe('buildFromLocalSource', () => {
         let uploadedKey = '';
         let started = 0;
         const abort = vi.fn(async () => undefined);
+        const deleteRecord = vi.fn(async (_key: string) => undefined);
         const updateVersion = vi.fn();
         vi.mocked(ApifyClient).mockImplementation(function () {
             return {
@@ -397,20 +398,28 @@ describe('buildFromLocalSource', () => {
                         uploadedKey = key;
                     },
                     getRecordPublicUrl: async (key: string) => `https://api.example/records/${key}?signature=s`,
+                    deleteRecord,
                 }),
                 build: (id: string) => ({
                     get: async () => ({
                         actVersion: { tarballUrl: takenUrls(uploadedKey)[Number(id.split('-')[1]) - 1] },
                     }),
                     abort,
+                    waitForFinish: async () => ({ status: 'SUCCEEDED', buildNumber: id }),
                 }),
             };
         } as never);
-        return { builder: ApifyBuilder.fromToken('token', ACTOR), abort, updateVersion };
+        return {
+            builder: ApifyBuilder.fromToken('token', ACTOR),
+            abort,
+            updateVersion,
+            deleteRecord,
+            uploadedKey: () => uploadedKey,
+        };
     };
 
     it('should build again when a concurrent build pointed the version elsewhere in between', async () => {
-        const { builder, abort, updateVersion } = fakeBuilder((key) => [
+        const { builder, abort, updateVersion, deleteRecord, uploadedKey } = fakeBuilder((key) => [
             'https://api.example/records/version-0.98-2026-01-01-ffffffffffffffff.zip?signature=s',
             `https://api.example/records/${key}?signature=s`,
         ]);
@@ -421,12 +430,16 @@ describe('buildFromLocalSource', () => {
         expect(updateVersion).toHaveBeenCalledTimes(2);
         // The build of the other source is of no use to us
         expect(abort).toHaveBeenCalledTimes(1);
+        expect(deleteRecord.mock.calls).toStrictEqual([[uploadedKey()]]);
     });
 
     it('should give up when the version never stays put', async () => {
-        const { builder } = fakeBuilder(() => Array<string>(10).fill('https://api.example/records/other.zip'));
+        const { builder, deleteRecord, uploadedKey } = fakeBuilder(() =>
+            Array<string>(10).fill('https://api.example/records/other.zip'),
+        );
 
         await expect(builder.buildFromLocalSource(Buffer.from('zip'))).rejects.toThrow('gave up after 8 attempts');
+        expect(deleteRecord.mock.calls).toStrictEqual([[uploadedKey()]]);
     });
 });
 

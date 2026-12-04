@@ -280,7 +280,10 @@ as `build`.
 Every upload gets its own record, named after the day and a hash of the zip, so two people building the same
 Actor from local files at once can't overwrite each other's source. If their updates of version `0.98` cross, the
 build that started from the other one's source is aborted and started again.
-[`delete-old-builds`](#deleting-old-builds-delete-old-builds) removes the records after a week.
+
+The command waits for each build and then deletes its zip, so the source doesn't stay readable through the link saved
+on the version. Version `0.98` can't be rebuilt from the Console afterwards. A zip left behind by an interrupted
+command is removed by [`delete-old-builds`](#deleting-old-builds-delete-old-builds) after a week.
 
 ```bash
 APIFY_TOKEN_JOHN_DOE=<token> npx apify-test-tools build-from-local --actors john.doe/my-actor

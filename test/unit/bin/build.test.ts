@@ -16,9 +16,11 @@ import {
     resolveDefaultVersion,
     runBuilds,
 } from '../../../bin/build.js';
+import { runBuildsFromLocal } from '../../../bin/build-from-local.js';
 import * as Git from '../../../bin/git.js';
 import { logger } from '../../../bin/logger.js';
 import type { ActorConfig } from '../../../bin/types.js';
+import * as Utils from '../../../bin/utils.js';
 import { ExistingDir, ExistingFile, RelativeDir } from '../../../bin/utils/path/repo-relative.js';
 
 // Only the client is faked, so the tests exercise the real builder code against a stubbed API
@@ -192,8 +194,8 @@ describe('assertEnvVarsMatchDefaultVersion', () => {
         );
     });
 
-    it('should ask to create the version when it does not exist yet', () => {
-        expect(() => check(makeActorInfoWithEnvVars(['A']))).toThrow("Version 0.99 doesn't exist yet");
+    it('should report missing env vars when the version does not exist', () => {
+        expect(() => check(makeActorInfoWithEnvVars(['A']))).toThrow('missing A');
     });
 
     it('should throw when the default version no longer exists', () => {
@@ -203,7 +205,7 @@ describe('assertEnvVarsMatchDefaultVersion', () => {
     });
 });
 
-describe('dry run', () => {
+describe('build execution and dry run', () => {
     const TOKEN_ENV_VAR = 'APIFY_TOKEN_OWNER';
     const originalCwd = process.cwd();
     let fixtureRoot: string;
@@ -235,14 +237,25 @@ describe('dry run', () => {
     });
     const deleteBuild = vi.fn();
     const startBuild = vi.fn();
-    const createVersion = vi.fn();
-    const buildClient = vi.fn(() => ({ delete: deleteBuild }));
+    const makeCreatedVersion = (version: ApifyClientTypes.ActorVersion): ApifyClientTypes.FinalActorVersion => {
+        if (!version.versionNumber) throw new Error('Version creation requires a version number');
+        return { ...version, versionNumber: version.versionNumber, buildTag: 'test' };
+    };
+    const createVersion =
+        vi.fn<(version: ApifyClientTypes.ActorVersion) => Promise<ApifyClientTypes.FinalActorVersion>>();
+    const updateVersion = vi.fn();
+    const buildClient = vi.fn(() => ({
+        delete: deleteBuild,
+        waitForFinish: async () => ({ status: 'SUCCEEDED', buildNumber: '0.99.1' }),
+    }));
 
     let actorInfo: ApifyClientTypes.Actor;
 
     beforeEach(() => {
         vi.stubEnv(TOKEN_ENV_VAR, 'token');
         actorInfo = makeActorInfo();
+        createVersion.mockImplementation(async (version) => makeCreatedVersion(version));
+        startBuild.mockResolvedValue({ id: 'build-id', actId: 'actor-id', buildNumber: '0.99.1' });
         const fakeClient = {
             actor: () => ({
                 get: async () => actorInfo,
@@ -251,7 +264,7 @@ describe('dry run', () => {
                     list: async () => ({ items: [{ id: 'old-build', buildNumber: '0.0.1', startedAt: new Date(0) }] }),
                 }),
                 versions: () => ({ create: createVersion }),
-                version: () => ({ update: createVersion }),
+                version: () => ({ update: updateVersion }),
                 build: startBuild,
             }),
             build: buildClient,
@@ -263,6 +276,7 @@ describe('dry run', () => {
 
     afterEach(() => {
         vi.unstubAllEnvs();
+        vi.restoreAllMocks();
         vi.clearAllMocks();
     });
 
@@ -325,11 +339,126 @@ describe('dry run', () => {
         });
 
         it('should still check the env vars when asked to', async () => {
+            actorInfo.versions.push({
+                versionNumber: '0.99',
+                sourceType: ActorSourceType.GitRepo,
+                gitRepoUrl: REPO_URL,
+            });
             await expect(runDryBuilds(true)).rejects.toThrow('missing API_KEY');
+        });
+
+        it('should report the planned creation and reject missing env vars in a dry run', async () => {
+            const info = vi.spyOn(logger, 'info');
+            await expect(runDryBuilds(true)).rejects.toThrow('missing API_KEY');
+            expect(info).toHaveBeenCalledWith(expect.stringContaining('Would create version 0.99'));
+            expect(createVersion).not.toHaveBeenCalled();
+            expect(updateVersion).not.toHaveBeenCalled();
+            expect(startBuild).not.toHaveBeenCalled();
         });
 
         it('should not check the env vars unless asked to', async () => {
             await expect(runDryBuilds()).resolves.toMatchObject({ dryRun: true });
+        });
+    });
+
+    describe.each(['git', 'local'] as const)('%s build version creation', (source) => {
+        const versionNumber = source === 'git' ? '0.99' : '0.98';
+        const run = async (dryRun = false, requireEnvVarsInSync = true) => {
+            if (source === 'local') {
+                return runBuildsFromLocal({ actorConfigs: [actorConfig], dryRun, requireEnvVarsInSync });
+            }
+            return runBuilds({
+                actorConfigs: [actorConfig],
+                repoUrl: REPO_URL,
+                shouldVerifyRepoUrl: true,
+                branch: 'feature',
+                dryRun,
+                versionNumber,
+                requireEnvVarsInSync,
+            });
+        };
+
+        beforeEach(() => {
+            actorInfo.versions[0].envVars = [{ name: 'API_KEY', isSecret: true }];
+            if (source === 'local') {
+                const builder = ApifyBuilder.fromActorConfig(actorConfig);
+                vi.spyOn(builder, 'uploadSourceZip').mockResolvedValue('https://example.com/source.zip');
+                vi.spyOn(ApifyBuilder, 'fromActorConfig').mockReturnValue(builder);
+                vi.spyOn(Utils, 'listRepoFilePaths').mockResolvedValue(['actors/a/.actor/actor.json']);
+                vi.spyOn(Utils, 'getGitignoredPaths').mockResolvedValue(new Set());
+            }
+        });
+
+        it('creates a missing version and checks its returned env vars before building', async () => {
+            createVersion.mockImplementation(async (version) => ({
+                ...makeCreatedVersion(version),
+                envVars: [{ name: 'API_KEY', isSecret: true }],
+            }));
+            await expect(run()).resolves.toEqual([
+                { actorFullName: ACTOR, buildId: 'build-id', actorRawId: 'actor-id', buildNumber: '0.99.1' },
+            ]);
+            expect(createVersion).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ versionNumber }));
+            expect(startBuild).toHaveBeenCalledWith(versionNumber, { useCache: source === 'git' });
+            expect(createVersion.mock.invocationCallOrder[0]).toBeLessThan(startBuild.mock.invocationCallOrder[0]);
+            expect(updateVersion).not.toHaveBeenCalled();
+        });
+
+        it('creates the missing version but does not build if its env vars still differ', async () => {
+            await expect(run()).rejects.toThrow(`Env vars of version ${versionNumber} are out of sync`);
+            expect(createVersion).toHaveBeenCalledOnce();
+            expect(startBuild).not.toHaveBeenCalled();
+        });
+
+        it('does not build if version creation fails', async () => {
+            createVersion.mockRejectedValue(new Error('Version creation failed'));
+            await expect(run()).rejects.toThrow('Version creation failed');
+            expect(startBuild).not.toHaveBeenCalled();
+        });
+
+        it('rejects an existing version with different env vars without creating or updating it', async () => {
+            actorInfo.versions.push({ versionNumber, sourceType: ActorSourceType.GitRepo, gitRepoUrl: REPO_URL });
+            await expect(run()).rejects.toThrow('missing API_KEY');
+            expect(createVersion).not.toHaveBeenCalled();
+            expect(updateVersion).not.toHaveBeenCalled();
+            expect(startBuild).not.toHaveBeenCalled();
+        });
+
+        it('updates and builds an existing version whose env vars match', async () => {
+            actorInfo.versions.push({
+                versionNumber,
+                sourceType: ActorSourceType.GitRepo,
+                gitRepoUrl: REPO_URL,
+                envVars: [{ name: 'API_KEY', isSecret: true }],
+            });
+            await expect(run()).resolves.toHaveLength(1);
+            expect(createVersion).not.toHaveBeenCalled();
+            expect(updateVersion).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ versionNumber }));
+            expect(startBuild).toHaveBeenCalledOnce();
+        });
+
+        it('reports the planned creation and passes a dry run when the default has no env vars', async () => {
+            actorInfo.versions[0].envVars = [];
+            const info = vi.spyOn(logger, 'info');
+            await expect(run(true)).resolves.toMatchObject({ dryRun: true });
+            expect(info).toHaveBeenCalledWith(expect.stringContaining(`Would create version ${versionNumber}`));
+            expect(createVersion).not.toHaveBeenCalled();
+            expect(updateVersion).not.toHaveBeenCalled();
+            expect(startBuild).not.toHaveBeenCalled();
+        });
+
+        it('reports the planned creation and fails a dry run when the default has env vars', async () => {
+            const info = vi.spyOn(logger, 'info');
+            await expect(run(true)).rejects.toThrow('missing API_KEY');
+            expect(info).toHaveBeenCalledWith(expect.stringContaining(`Would create version ${versionNumber}`));
+            expect(createVersion).not.toHaveBeenCalled();
+            expect(updateVersion).not.toHaveBeenCalled();
+            expect(startBuild).not.toHaveBeenCalled();
+        });
+
+        it('can build with different env vars when the check is disabled', async () => {
+            await expect(run(false, false)).resolves.toHaveLength(1);
+            expect(createVersion).toHaveBeenCalledOnce();
+            expect(startBuild).toHaveBeenCalledOnce();
         });
     });
 

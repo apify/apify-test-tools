@@ -2,8 +2,7 @@
 
 All notable changes to this project will be documented in this file.
 
-<!-- git-cliff-unreleased-start -->
-## 0.11.1 - **not yet released**
+## [1.0.0](https://github.com/apify/apify-test-tools/releases/tag/v1.0.0) (2026-12-07)
 
 ### 🚀 Features
 
@@ -23,7 +22,6 @@ All notable changes to this project will be documented in this file.
 - **get-affected-actors:** Match file entries in overrideActorContext ([#259](https://github.com/apify/apify-test-tools/pull/259)) ([416c022](https://github.com/apify/apify-test-tools/commit/416c022d4082c4a7cf89ca50787fa58e4af90843)) by [@harshmaur](https://github.com/harshmaur), closes [#257](https://github.com/apify/apify-test-tools/issues/257)
 
 
-<!-- git-cliff-unreleased-end -->
 ## [0.11.0](https://github.com/apify/apify-test-tools/releases/tag/v0.11.0) (2026-11-10)
 
 ### 🚀 Features

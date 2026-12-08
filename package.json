@@ -1,6 +1,6 @@
 {
     "name": "apify-test-tools",
-    "version": "1.0.0",
+    "version": "1.0.1",
     "type": "module",
     "description": "Tools & lib to test Actors on the Apify platform",
     "repository": {

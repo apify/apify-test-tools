@@ -2,6 +2,15 @@
 
 All notable changes to this project will be documented in this file.
 
+<!-- git-cliff-unreleased-start -->
+## 1.0.1 - **not yet released**
+
+### 🚀 Features
+
+- **pagerDuty:** Incident raising&#x2F;resolution off of e2e ([#275](https://github.com/apify/apify-test-tools/pull/275)) ([41a3e38](https://github.com/apify/apify-test-tools/commit/41a3e389eeff524c48738ff11580933f1b6a8636)) by [@JuanGalilea](https://github.com/JuanGalilea)
+
+
+<!-- git-cliff-unreleased-end -->
 ## [1.0.0](https://github.com/apify/apify-test-tools/releases/tag/v1.0.0) (2026-12-07)
 
 ### 🚀 Features

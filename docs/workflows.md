@@ -156,6 +156,7 @@ artifact.
 | ---------------------- | ------ | ------------------ | --------------------------------------------------------------------------------------------------------------------------- |
 | `test-files-glob`      | string | `test/platform/**` | Glob of the test files to run, from the repo root. Empty means the default. See [Splitting the tests](#splitting-the-tests) |
 | `report-slack-channel` | string | `''`               | Slack channel for failed tests. Empty skips Slack                                                                           |
+| `pagerduty-severity`   | string | none               | Optional production E2E incident severity: `critical` or `warning`. Requires the `PAGERDUTY_INTEGRATION_KEY` secret         |
 
 Secrets: `CONFIG_SECRETS` with each Actor's `testTokenEnvVar`, `SLACK_BOT_TOKEN` when `report-slack-channel` is set,
 and optionally `NPM_TOKEN`.
@@ -212,6 +213,56 @@ jobs:
                     "APIFY_TOKEN_PARTNER": "${{ secrets.APIFY_TOKEN_PARTNER }}"
                 }
 ```
+
+### PagerDuty (optional)
+
+To enable PagerDuty for production E2E tests, store an Events API V2 integration key as a repository or organization
+Actions secret, for example `PAGERDUTY_INTEGRATION_KEY`. Pass it as `PAGERDUTY_INTEGRATION_KEY` in the calling job's
+`secrets:` block and explicitly choose `pagerduty-severity` in `with:`. Both must be nonempty; omitting either skips
+the entire integration. There is no default severity. Choose `critical` for high urgency (phone and Slack) or
+`warning` for low urgency (Slack only); the PagerDuty service's urgency and notification routing are configured
+separately. Only these two lowercase values are accepted. Invalid severity is reported as a step error and skips
+notifications without changing the test result.
+
+```yaml
+name: Production E2E tests
+
+on:
+    schedule:
+        - cron: '0 * * * *'
+    workflow_dispatch:
+
+jobs:
+    platformTests:
+        uses: apify/apify-test-tools/.github/workflows/public_platform-tests.yaml@workflows-v0
+        with:
+            pagerduty-severity: critical # Or warning; each team must choose explicitly
+        secrets:
+            PAGERDUTY_INTEGRATION_KEY: ${{ secrets.PAGERDUTY_INTEGRATION_KEY }}
+            CONFIG_SECRETS: |
+                {
+                    "APIFY_TOKEN_MYTEAM": "${{ secrets.APIFY_TOKEN_MYTEAM }}"
+                }
+```
+
+A failed **Test** step sends a `trigger` event with the configured severity, the summary
+`Production E2E tests failed: <owner/repo>` and a direct link to the current workflow run. A successful **Test** step
+sends a `resolve` event on every run. PagerDuty ignores resolves with no matching open incident. Both events use
+the same integration key and `github.workflow_ref` as the deduplication key, for example
+`<owner/repo>/.github/workflows/production-e2e.yaml@refs/heads/main`. Repeated failures update one open incident per
+calling workflow file and ref. There is no incident ID tracking or additional lookup request.
+
+Cancelled runs and skipped tests send neither event. Slack or artifact upload failures do not affect the event
+chosen; PagerDuty HTTP errors fail the notification step, with the response body in its logs. Notification steps
+use `continue-on-error`, so their failures do not change the job's original result.
+The integration key is passed to the PagerDuty HTTP requests and is masked by GitHub in logs. PagerDuty is supported
+only here, for released production builds on `master` or `main`, not in development or staging test workflows.
+
+The integration assumes runs of the same production workflow do not overlap: hourly runs should finish well
+before the next run. Calls from the same workflow file and ref share one incident: a successful run resolves it
+even if that call selects a different test subset. Use a single production test suite per calling workflow when
+enabling PagerDuty. Different workflow files have separate incidents; changing the workflow file path or ref
+changes the deduplication key.
 
 ## Splitting the tests
 
@@ -487,6 +538,7 @@ need it:
 | test tokens (`testTokenEnvVar`)      | the test step only. A token that is also a build token reaches the build steps too                                                                                                                |
 | `TESTER_APIFY_TOKEN`                 | the Claude investigation step: the Apify MCP server's token for reading the failing run, its log, and its storages, and Claude's token for re-running it to measure how often the failure happens |
 | `SLACK_BOT_TOKEN`                    | the `notify` steps only                                                                                                                                                                           |
+| `PAGERDUTY_INTEGRATION_KEY`          | the PagerDuty notification steps of `public_platform-tests.yaml` only; optional, requires `pagerduty-severity`                                                                                    |
 | `ANTHROPIC_API_KEY`                  | the Claude steps only                                                                                                                                                                             |
 | `REDASH_API_KEY`                     | the Claude investigation step: the Redash MCP server's key for measuring the failure's impact. Optional                                                                                           |
 | `AGENT_SKILLS_INTERNAL_GITHUB_TOKEN` | the investigation job's checkout of the internal agent skills repository only, for its Redash plugin. Optional                                                                                    |

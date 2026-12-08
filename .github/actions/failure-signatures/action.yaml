@@ -1,0 +1,52 @@
+name: Match failures to known issues
+description: >-
+    `match` matches the run's failing tests to open issues by failure signature, `record` records the signatures that
+    matched nothing on the issue that now covers them. See workflow-scripts-src/failure-signatures.ts.
+inputs:
+    mode:
+        description: '`match` or `record`'
+        required: true
+    new-issue-number:
+        description: The issue the investigation opened, if any, for `record`.
+        required: false
+        default: ''
+outputs:
+    all-known:
+        description: '`true` when every failure matches an open issue'
+        value: ${{ steps.script.outputs.all-known }}
+    note:
+        description: When only some failures match, which issues cover them and which failing tests are left
+        value: ${{ steps.script.outputs.note }}
+
+# The script ships with this action as a bundle (npm run bundle), so nothing is checked out or installed.
+runs:
+    using: 'composite'
+    steps:
+        - name: Run the script
+          id: script
+          uses: actions/github-script@v9
+          env:
+              MODE: ${{ inputs.mode }}
+              NEW_ISSUE_NUMBER: ${{ inputs.new-issue-number }}
+              MATCHES_PATH: ${{ runner.temp }}/failure-signatures.json
+              SCRIPT_PATH: ${{ github.action_path }}/../../scripts/failure-signatures.mjs
+          with:
+              script: |
+                  const { matchKnownFailures, recordSignatures } = await import(process.env.SCRIPT_PATH);
+                  const workspace = process.env.GITHUB_WORKSPACE;
+                  const params = { github, context, core, matchesPath: process.env.MATCHES_PATH };
+                  if (process.env.MODE === 'match') {
+                      await matchKnownFailures({
+                          ...params,
+                          reportPath: `${workspace}/vitest-results/test-report.json`,
+                          duplicatesPath: `${workspace}/duplicate-of.txt`,
+                      });
+                  } else if (process.env.MODE === 'record') {
+                      await recordSignatures({
+                          ...params,
+                          dedupePath: `${workspace}/dedupe.json`,
+                          newIssueNumber: Number(process.env.NEW_ISSUE_NUMBER) || undefined,
+                      });
+                  } else {
+                      throw new Error(`Unsupported mode '${process.env.MODE}'. Use 'match' or 'record'.`);
+                  }

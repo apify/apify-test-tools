@@ -197,7 +197,10 @@ them, see [Secrets](workflows.md#secrets).
 
 `public_platform-tests-claude-investigate-and-fix.yaml` still takes `TESTER_APIFY_TOKEN`: Claude reads and re-runs the
 failed run with it. Runs are private to the account that started them, so pass the token your tests ran the Actors
-with:
+with.
+
+It no longer takes `NPM_TOKEN`: remove it from the job's `secrets:`, or the workflow fails with `Invalid secret,
+NPM_TOKEN is not defined in the referenced workflow`.
 
 ```yaml
 handle-failure:
@@ -332,6 +335,7 @@ Skip this if you only use the workflows.
 | `Failed failedRequests check, expected 0, got no statistics record SDK_CRAWLER_STATISTICS_* or CRAWLEE_CRAWLER_STATISTICS_*.` | Set `failedRequests: null` for an Actor without a Crawlee crawler                                                       |
 | A `chargedEventCounts` check passes although an unlisted event was charged                                                    | Add `strictChargedEventCounts: true`                                                                                    |
 | `Invalid secret, TESTER_APIFY_TOKEN is not defined in the referenced workflow`                                                | Remove it from the `secrets:` of the PR and scheduled test workflows                                                    |
+| `Invalid secret, NPM_TOKEN is not defined in the referenced workflow`, from the investigation workflow                        | Remove `NPM_TOKEN` from its `secrets:`, see [The Claude investigation workflow](#the-claude-investigation-workflow)     |
 | ``Warning: … declares … as `…`, but the CONFIG_SECRETS secret has no such entry``, for example with `secrets: inherit`        | List the secrets by name, with every Apify token in `CONFIG_SECRETS`. See [Switch the workflows](#switch-the-workflows) |
 | Claude's investigation can't find the failed run                                                                              | Pass it the token the tests ran with. See [The Claude investigation workflow](#the-claude-investigation-workflow)       |
 | `ERR_PACKAGE_PATH_NOT_EXPORTED`                                                                                               | [Import from the package root](#import-from-the-package-root)                                                           |

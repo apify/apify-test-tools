@@ -102,7 +102,8 @@ Consumers pin `@workflows-v1`, not `@master`. See [Versioning and releases](#ver
 pushing workflow changes.
 
 The reusable workflows load the composite actions with `uses: $/.github/actions/checkout-restore-dependencies` (and
-`$/.github/actions/humanize-duty`), never `apify/apify-test-tools/...@workflows-v1`. `$/` is the
+`$/.github/actions/humanize-duty`, `$/.github/actions/failure-signatures`), never
+`apify/apify-test-tools/...@workflows-v1`. `$/` is the
 [self-repository syntax](https://github.blog/changelog/2026-07-30-reference-same-repository-actions-with-self-repository-syntax/):
 it resolves to this repo at the commit the workflow was called at. A hardcoded tag would hand a caller pinned to an
 older SHA, or to a branch, the action and CLI from the tag instead of from the commit they asked for.

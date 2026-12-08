@@ -28,6 +28,20 @@ import type { RelativeDir } from './utils/path/repo-relative.js';
 const SKIP_FILE_PATTERNS = [/^\.env(\..+)?$/, /\.pem$/, /\.key$/, /\.pfx$/, /\.p12$/];
 const isSecretFile = (fileName: string): boolean => SKIP_FILE_PATTERNS.some((pattern) => pattern.test(fileName));
 
+/**
+ * On a Git build the platform sets the ACTOR_PATH_IN_DOCKER_CONTEXT build arg to the Actor's folder relative to
+ * the Docker context (e.g. `actors/foo`), and shared monorepo Dockerfiles rely on it. The flattened tarball has
+ * .actor/ at its root, so the platform computes an empty path; pass the real one as a build env var instead.
+ */
+export const monorepoBuildEnvVars = (actorConfig: ActorConfig): Record<string, string> => {
+    if (actorConfig.folder.contains(actorConfig.dockerContextDir)) return {};
+    const actorPath = path.relative(
+        path.resolve(actorConfig.dockerContextDir.path),
+        path.resolve(actorConfig.folder.path),
+    );
+    return { ACTOR_PATH_IN_DOCKER_CONTEXT: actorPath.split(path.sep).join('/') };
+};
+
 export const collectSourceFiles = async (actorConfig: ActorConfig): Promise<SourceFile[]> => {
     const repoRoot = process.cwd();
     const absActorDir = path.resolve(actorConfig.folder.path);
@@ -257,6 +271,8 @@ export const runBuildsFromLocal = async ({
             tarballUrl: await builder.uploadSourceZip(LOCAL_SOURCE_VERSION_NUMBER, zipBuffer),
             sourceType: ActorSourceType.Tarball,
         };
-        return builder.createVersionAndBuild(LOCAL_SOURCE_VERSION_NUMBER, actorVersion, false, actorInfo);
+        const buildEnvVars = monorepoBuildEnvVars(actorConfig);
+        if (Object.keys(buildEnvVars).length) actorVersion.applyEnvVarsToBuild = true;
+        return builder.createVersionAndBuild(LOCAL_SOURCE_VERSION_NUMBER, actorVersion, false, actorInfo, buildEnvVars);
     });
 };

@@ -5,7 +5,7 @@
     "description": "Tools & lib to test Actors on the Apify platform",
     "repository": {
         "type": "git",
-        "url": "https://github.com/apify/apify-test-tools.git"
+        "url": "https://github.com/apify/apify-test-tools-new.git"
     },
     "engines": {
         "node": "^22.12.0 || ^24.0.0 || >=26.0.0"

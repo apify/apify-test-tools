@@ -3,6 +3,8 @@ import { ApifyClient } from 'apify-client';
 import type { SuiteFactory, TestContext, TestFunction } from 'vitest';
 import { describe as vitestDescribe, ExpectStatic, test as vitestTest } from 'vitest';
 
+import { RUN_GENERAL_ACCESS } from '@apify/consts';
+
 import {
     ACTOR_FULL_NAME_REGEX,
     DATASET_SYNC_DELAY_MS,
@@ -238,6 +240,7 @@ const createStartRunFn = <T>(apifyClient: ApifyClient, actorFullName: string, te
         const actorOptions = { timeout, build, log: null, ...options };
         const run = await actor.call(actorInput, actorOptions);
 
+        await shareRun(apifyClient, run);
         const runLink = generateRunLink(run);
         await annotate(`${task.name} - ${runLink}`, 'run_link');
         // @ts-expect-error: `TaskMeta` cannot be retyped
@@ -252,6 +255,23 @@ const createStartRunFn = <T>(apifyClient: ApifyClient, actorFullName: string, te
 
         return new RunTestResult(apifyClient, run);
     };
+};
+
+/**
+ * Lets anyone with the run's link open it, so the links in the test output and Slack work for people other than the
+ * test account's owner, also when the account restricts general resource access. This exposes the run's input, log
+ * and default storages to anyone with its ID. A failure only warns: the test shouldn't fail because its link won't
+ * open.
+ */
+const shareRun = async (apifyClient: ApifyClient, run: ActorRun | ActorRunListItem) => {
+    try {
+        await apifyClient.run(run.id).update({ generalAccess: RUN_GENERAL_ACCESS.ANYONE_WITH_ID_CAN_READ });
+    } catch (error) {
+        console.warn(
+            `Could not make run ${run.id} readable by anyone with its link, so it may only open for its owner: ` +
+                `${(error as Error).message}`,
+        );
+    }
 };
 
 const generateRunLink = (run: ActorRun | ActorRunListItem): string => {

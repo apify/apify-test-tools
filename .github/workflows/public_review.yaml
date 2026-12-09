@@ -17,9 +17,8 @@ on:
                 default: ''
                 type: string
                 description: >-
-                    Ref of this repository to fetch the review instructions from. Defaults to the
-                    commit this workflow was called at, so the instructions always match it. Override
-                    it only to test a prompt change from a branch.
+                    No longer supported, leave it empty. Setting it fails the job. The review instructions come from
+                    the commit this workflow was called at, so to test a prompt change, call the workflow at your branch.
                 required: false
             model:
                 default: sonnet
@@ -55,12 +54,15 @@ jobs:
                   # head_ref must be used for pull_request but for push and schedule events we have to use ref to get the branch name
                   ref: ${{ github.head_ref || github.ref }}
 
-            # job.workflow_* is this reusable workflow's own repo and commit; the github context is the caller's.
-            - name: 'Fetch review instructions'
+            # This repo is not public, so the caller's token cannot fetch another ref of it.
+            - name: 'Reject prompt-ref'
+              if: inputs.prompt-ref != ''
               run: |
-                  curl -sfL \
-                    "https://raw.githubusercontent.com/${{ job.workflow_repository }}/${{ inputs.prompt-ref || job.workflow_sha }}/.github/review-prompt.md" \
-                    -o "${{ github.workspace }}/.claude-review-prompt.md"
+                  echo "::error::prompt-ref is no longer supported. To test a prompt change, call public_review.yaml at your branch."
+                  exit 1
+
+            - name: 'Load review instructions'
+              uses: $/.github/actions/review-prompt
 
             - name: 'Review PR against guidelines'
               id: 'review'

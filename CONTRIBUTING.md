@@ -42,6 +42,10 @@ npm i
 npm run build
 ```
 
+`tsconfig.json` checks the library, CLI, tests, and workflow helpers without emitting files.
+`npm run build` cleans `dist/` and uses `tsconfig.build.json` to compile only the library and CLI.
+The npm `files` allowlist includes that output, its TypeScript sources for source maps, and consumer docs.
+
 For testing purposes, we use `testing-repo-for-github-actions` repo so that we don't mess with the production repos:
 
 ```sh

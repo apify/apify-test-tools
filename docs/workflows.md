@@ -298,12 +298,12 @@ Optional. Reviews a PR against the shared guidelines when you add the trigger la
 review finishes, so adding it again asks for another review. A push while the label is still on restarts the review on
 the new commit.
 
-| Input            | Type   | Default             | Description                                                                                   |
-| ---------------- | ------ | ------------------- | --------------------------------------------------------------------------------------------- |
-| `label`          | string | `Ask claude review` | Label that triggers a review                                                                  |
-| `reviewed-label` | string | `claude reviewed`   | Label added after a successful review and never removed. Set to `''` to disable               |
-| `prompt-ref`     | string | `''`                | Ref of this repo to fetch the review instructions from. Override only to test a prompt change |
-| `model`          | string | `sonnet`            | Claude Code model (`best`, `sonnet`, `opus`, `haiku`, `sonnet[1m]`, `opus[1m]`, `opusplan`)   |
+| Input            | Type   | Default             | Description                                                                                 |
+| ---------------- | ------ | ------------------- | ------------------------------------------------------------------------------------------- |
+| `label`          | string | `Ask claude review` | Label that triggers a review                                                                |
+| `reviewed-label` | string | `claude reviewed`   | Label added after a successful review and never removed. Set to `''` to disable             |
+| `prompt-ref`     | string | `''`                | No longer supported. Setting it fails the job                                               |
+| `model`          | string | `sonnet`            | Claude Code model (`best`, `sonnet`, `opus`, `haiku`, `sonnet[1m]`, `opus[1m]`, `opusplan`) |
 
 Secrets: `ANTHROPIC_API_KEY`.
 
@@ -321,9 +321,8 @@ jobs:
             ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
 ```
 
-The review instructions live in `.github/review-prompt.md` in this repo. A reusable workflow doesn't get its own repo
-checked out, so they are fetched at run time. When `prompt-ref` is empty, they come from the same commit as the
-workflow you're calling.
+The review instructions live in `.github/review-prompt.md` in this repo. They always come from the same commit as the
+workflow you're calling, so to test a prompt change, call the workflow at your branch.
 
 ## `public_claude.yaml`
 

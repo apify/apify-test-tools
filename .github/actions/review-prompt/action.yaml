@@ -1,0 +1,12 @@
+name: Load review instructions
+description: >-
+    Copies .github/review-prompt.md, from this repo at the commit the review workflow was called at, to
+    .claude-review-prompt.md in the workspace.
+
+# The runner downloads the whole repo for a `$/` action, whatever its visibility, so the prompt stays where it is.
+runs:
+    using: 'composite'
+    steps:
+        - name: Copy the review instructions
+          shell: bash
+          run: cp "${{ github.action_path }}/../../review-prompt.md" "${{ github.workspace }}/.claude-review-prompt.md"

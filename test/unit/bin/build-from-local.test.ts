@@ -9,6 +9,7 @@ import {
     collectNonIgnoredFiles,
     collectSourceFiles,
     flattenMonorepoContext,
+    monorepoBuildEnvVars,
     rewriteActorJsonPaths,
     runBuildsFromLocal,
     // eslint-disable-next-line @typescript-eslint/ban-ts-comment
@@ -306,6 +307,36 @@ describe('build-from-local helpers', () => {
             await expect(
                 runBuildsFromLocal({ actorConfigs: [actorConfig], dryRun: true, requireEnvVarsInSync: true }),
             ).rejects.toThrow('Env vars of version 0.98 are out of sync with default version 0.1 (missing API_KEY)');
+        });
+    });
+
+    describe('monorepoBuildEnvVars', () => {
+        const configIn = async (folder: string, contextDir: string) => {
+            const root = await mkTempDir('build-env-');
+            await fs.mkdir(path.join(root, folder), { recursive: true });
+            const originalCwd = process.cwd();
+            process.chdir(root);
+            try {
+                const dir = contextDir === '.' ? RelativeDir.ROOT : new RelativeDir(contextDir);
+                return monorepoBuildEnvVars({
+                    actorFullName: 'owner/actor',
+                    folder: new ExistingDir(folder),
+                    dockerContextDir: dir,
+                } as unknown as ActorConfig);
+            } finally {
+                process.chdir(originalCwd);
+                await fs.rm(root, { recursive: true, force: true });
+            }
+        };
+
+        it("passes a monorepo actor's folder, which the platform derives from the Git source on Git builds", async () => {
+            expect(await configIn('actors/foo', '.')).toEqual({
+                ACTOR_PATH_IN_DOCKER_CONTEXT: 'actors/foo',
+            });
+        });
+
+        it('sets nothing for an actor whose Docker context is its own folder', async () => {
+            expect(await configIn('actors/foo', 'actors/foo')).toEqual({});
         });
     });
 });

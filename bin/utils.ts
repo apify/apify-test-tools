@@ -31,29 +31,25 @@ export const listRepoFilePaths = async (repoRoot: string, subDir: string): Promi
 /**
  * Given existing file paths relative to the repo root, returns the subset that `git` would exclude because of
  * .gitignore rules (including nested .gitignore files, `.git/info/exclude`, and global excludes —
- * anything `git` itself respects). Delegating to `git ls-files` avoids re-implementing gitignore
- * pattern matching.
+ * anything `git` itself respects). Delegating to `git check-ignore` avoids re-implementing gitignore
+ * pattern matching. The paths go through stdin, not argv: a build context with node_modules easily
+ * holds tens of thousands of paths, more than the OS allows as arguments (spawn E2BIG).
  */
 export const getGitignoredPaths = async (relativePaths: string[], cwd?: string): Promise<Set<string>> => {
     if (relativePaths.length === 0) return new Set();
 
-    const output = await runGitCommand(
-        [
-            '--literal-pathspecs',
-            'ls-files',
-            '--others',
-            '--ignored',
-            '--exclude-standard',
-            '-z',
-            '--',
-            ...relativePaths,
-        ],
-        {
+    try {
+        const output = await runGitCommand(['check-ignore', '--stdin', '-z'], {
             cwd,
             operation: 'check which repository paths are ignored',
-        },
-    );
-    return new Set(output.split('\0').filter(Boolean));
+            input: `${relativePaths.join('\0')}\0`,
+        });
+        return new Set(output.split('\0').filter(Boolean));
+    } catch (error) {
+        // Exit code 1 means none of the paths are ignored.
+        if (error instanceof GitCommandError && error.exitCode === 1) return new Set();
+        throw error;
+    }
 };
 
 export type SourceFile = { name: string; content: Buffer };
@@ -93,16 +89,19 @@ export class GitCommandError extends Error {
 /** Runs Git asynchronously, passing each argument directly to Git without a shell. */
 export const runGitCommand = async (
     args: string[],
-    { cwd, operation }: { cwd?: string; operation?: string } = {},
+    { cwd, operation, input }: { cwd?: string; operation?: string; input?: string } = {},
 ): Promise<string> => {
     logger.debug('git', args);
-    const { stdout } = await execFileAsync('git', args, { cwd, encoding: 'utf8', maxBuffer: 100 * 1024 * 1024 }).catch(
-        (error: unknown) => {
-            const err = new GitCommandError(args, error, operation);
-            logger.debug('git command failed:\n', err);
-            throw err;
-        },
-    );
+    const pending = execFileAsync('git', args, { cwd, encoding: 'utf8', maxBuffer: 100 * 1024 * 1024 });
+    pending.child.stdin?.on('error', () => {
+        // If git exits before reading stdin, writing to it fails with EPIPE; git's exit code reports the real failure.
+    });
+    pending.child.stdin?.end(input ?? '');
+    const { stdout } = await pending.catch((error: unknown) => {
+        const err = new GitCommandError(args, error, operation);
+        logger.debug('git command failed:\n', err);
+        throw err;
+    });
     return stdout.trim();
 };
 

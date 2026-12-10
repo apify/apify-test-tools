@@ -186,6 +186,10 @@ describe('assertEnvVarsMatchDefaultVersion', () => {
         expect(() => check(makeActorInfo())).not.toThrow();
     });
 
+    it('should ignore ACTOR_PATH_IN_DOCKER_CONTEXT, which build-from-local sets on the test version', () => {
+        expect(() => check(makeActorInfoWithEnvVars(['A'], ['A', 'ACTOR_PATH_IN_DOCKER_CONTEXT']))).not.toThrow();
+    });
+
     it('should list the missing and extra names', () => {
         expect(() => check(makeActorInfoWithEnvVars(['A', 'B'], ['B', 'C']))).toThrow(
             'Env vars of version 0.99 are out of sync with default version 0.1 (missing A; extra C)',

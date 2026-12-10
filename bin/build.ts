@@ -83,8 +83,13 @@ export const assertRepoUrlMatchesDefaultVersion = (
     }
 };
 
+// Set by build-from-local on the test version; Git builds get it from the platform instead, so it isn't a difference.
+const PLATFORM_BUILD_ARGS = ['ACTOR_PATH_IN_DOCKER_CONTEXT'];
+
 const getEnvVarNames = (version: ApifyClientTypes.ActorVersion | undefined): string[] =>
-    (version?.envVars ?? []).map(({ name }) => name).filter((name): name is string => !!name);
+    (version?.envVars ?? [])
+        .map(({ name }) => name)
+        .filter((name): name is string => !!name && !PLATFORM_BUILD_ARGS.includes(name));
 
 /**
  * Guards against testing an Actor with different env vars than users run it with, e.g. a variable added to
@@ -155,12 +160,15 @@ export class ApifyBuilder {
         return url.toString();
     };
 
-    // Pass actorInfo when the caller already fetched it, to save an API call
+    // Pass actorInfo when the caller already fetched it, to save an API call.
+    // buildEnvVars are set on the version one by one (other env vars of the version are kept) and
+    // applied to the Docker build as build args.
     createVersionAndBuild = async (
         versionNumber: string,
         actorVersion: ApifyClientTypes.ActorVersion,
         useCache: boolean,
         actorInfo?: ApifyClientTypes.Actor,
+        buildEnvVars: Record<string, string> = {},
     ): Promise<BuildData> => {
         const actorClient = this.apifyClient.actor(this.actorFullName);
         const { versions } = actorInfo ?? (await this.getActorInfo());
@@ -173,6 +181,11 @@ export class ApifyBuilder {
         } else {
             const version = actorClient.version(versionNumber);
             await version.update(actorVersion);
+        }
+        for (const [name, value] of Object.entries(buildEnvVars)) {
+            const versionClient = actorClient.version(versionNumber);
+            if (await versionClient.envVar(name).get()) await versionClient.envVar(name).update({ name, value });
+            else await versionClient.envVars().create({ name, value });
         }
 
         // We also get back actId so the testing actor can both match by actor ID and name

@@ -49,6 +49,14 @@ describe('Git filename handling', () => {
         expect(await getGitignoredPaths(filenames, fixture)).toEqual(new Set());
     });
 
+    it('handles more paths than fit into argv (spawn E2BIG)', async () => {
+        // ~6 MB of paths; macOS caps argv + env at 1 MB. check-ignore does not need the files to exist.
+        const deep = 'deps/some-package/with/a/fairly/deep/path/to/a/file/that/is/long';
+        const ignored = Array.from({ length: 40_000 }, (_, i) => `ignored/${deep}/${i}.js`);
+        const kept = Array.from({ length: 40_000 }, (_, i) => `src/${deep}/${i}.js`);
+        expect(await getGitignoredPaths([...kept, ...ignored], fixture)).toEqual(new Set(ignored));
+    });
+
     it('returns an empty set when given no paths', async () => {
         expect(await getGitignoredPaths([], fixture)).toEqual(new Set());
     });

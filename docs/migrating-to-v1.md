@@ -3,7 +3,7 @@
 Version 1.0 of the library and `@workflows-v1` of the workflows go together: the v1 workflows refuse a library older
 than 1.0.0, and the 1.0 library expects what the v1 workflows pass it. Migrate a repository in one PR:
 
-1. [Update the packages](#update-the-packages): `apify-test-tools` 1.0, `vitest` 5, and Node.js.
+1. [Update the packages](#update-the-packages): `@apify/test-tools` 1.0, `vitest` 5, and Node.js.
 2. [Convert the config](#convert-the-config): add `"mode": "grouped"`, rename `tokenEnvVar` to `buildTokenEnvVar`, and
    add a `testTokenEnvVar` to every group.
 3. [Choose the test token](#choose-the-test-token) of every group: the Actor owner's token, or `TESTER_APIFY_TOKEN` as
@@ -17,7 +17,7 @@ than 1.0.0, and the 1.0 library expects what the v1 workflows pass it. Migrate a
 ## Update the packages
 
 ```sh
-npm install --save-dev apify-test-tools@^1.0.0 vitest@^5
+npm install --save-dev @apify/test-tools@^1.0.0 vitest@^5
 ```
 
 - **Vitest 5 or later** is a peer dependency. If your repository has its own Vitest config or uses Vitest APIs
@@ -208,11 +208,11 @@ testActor('myteam/web-scraper', 'scrapes the start URL', async ({ expect, run })
 
 ### Import from the package root
 
-The package exports only its root. Deep imports such as `apify-test-tools/dist/lib/lib.js` fail with
-`ERR_PACKAGE_PATH_NOT_EXPORTED`. Import everything from `apify-test-tools`:
+The package exports only its root. Deep imports such as `@apify/test-tools/dist/lib/lib.js` fail with
+`ERR_PACKAGE_PATH_NOT_EXPORTED`. Import everything from `@apify/test-tools`:
 
 ```ts
-import { describe, testActor, testServerInterfaceActor, RunTestResult } from 'apify-test-tools';
+import { describe, testActor, testServerInterfaceActor, RunTestResult } from '@apify/test-tools';
 ```
 
 The `it` alias of `testActor` is gone. Use `testActor`.
@@ -290,7 +290,7 @@ record's other fields, like its timestamps, from the key-value store with `runRe
 
 Skip this if you only use the workflows.
 
-- `test` needs `apify-test-tools` 1.0.0 or later installed in the repository, and fails with an older one.
+- `test` needs `@apify/test-tools` 1.0.0 or later installed in the repository, and fails with an older one.
 - `test` takes Actors by full name: each entry on stdin needs `actorFullName`. An entry with only `actorRawId` is
   rejected.
 - `test` reads each Actor's test token env var from `apify-test-tools.config.json`, so it needs the config. It doesn't

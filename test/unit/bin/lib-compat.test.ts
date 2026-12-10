@@ -19,13 +19,13 @@ describe('isOlderVersion', () => {
     });
 });
 
-describe('findInstalledLibVersion', () => {
+describe.each(['@apify/test-tools', 'apify-test-tools'])('findInstalledLibVersion with %s', (packageName) => {
     let dir: string;
 
     beforeAll(async () => {
         dir = await mkdtemp(path.join(os.tmpdir(), 'apify-lib-compat-'));
-        await mkdir(path.join(dir, 'node_modules/apify-test-tools'), { recursive: true });
-        await writeFile(path.join(dir, 'node_modules/apify-test-tools/package.json'), '{"version": "0.8.2"}');
+        await mkdir(path.join(dir, 'node_modules', packageName), { recursive: true });
+        await writeFile(path.join(dir, 'node_modules', packageName, 'package.json'), '{"version": "0.8.2"}');
         await mkdir(path.join(dir, 'packages/actor'), { recursive: true });
     });
 
@@ -40,6 +40,16 @@ describe('findInstalledLibVersion', () => {
 
     it('finds none where the lib is not installed', async () => {
         expect(await findInstalledLibVersion(os.tmpdir())).toBeUndefined();
+    });
+
+    it('refuses an unsupported installed lib', async () => {
+        await expect(assertSupportedLib(dir)).rejects.toThrow('Update to @apify/test-tools in package.json.');
+    });
+
+    it('prefers the scoped package when both names are installed', async () => {
+        await mkdir(path.join(dir, 'node_modules/@apify/test-tools'), { recursive: true });
+        await writeFile(path.join(dir, 'node_modules/@apify/test-tools/package.json'), '{"version": "1.0.1"}');
+        expect(await findInstalledLibVersion(dir)).toBe('1.0.1');
     });
 });
 

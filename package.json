@@ -1,8 +1,11 @@
 {
-    "name": "apify-test-tools",
+    "name": "@apify/test-tools",
     "version": "1.0.1",
     "type": "module",
     "description": "Tools & lib to test Actors on the Apify platform",
+    "publishConfig": {
+        "access": "public"
+    },
     "repository": {
         "type": "git",
         "url": "https://github.com/apify/apify-test-tools.git"

@@ -34,11 +34,12 @@ export const readPackageJson = async (packageDir: string) =>
     JSON.parse(await fs.readFile(path.join(packageDir, 'package.json'), 'utf8'));
 
 /**
- * The version of the lib the repository installed, found the way Node would resolve `apify-test-tools` from `cwd`.
+ * The version of the lib the repository installed, resolving `@apify/test-tools` from `cwd`, with a fallback to the
+ * legacy `apify-test-tools` package so existing workflow consumers keep working during migration.
  * Undefined when it isn't installed, e.g. when the tests import it by path.
  */
 export const findInstalledLibVersion = async (cwd: string): Promise<string | undefined> => {
-    const packageDir = findPackageDir(cwd, 'apify-test-tools');
+    const packageDir = findPackageDir(cwd, '@apify/test-tools') ?? findPackageDir(cwd, 'apify-test-tools');
     return packageDir ? (await readPackageJson(packageDir)).version : undefined;
 };
 
@@ -51,7 +52,7 @@ export const assertSupportedLib = async (cwd: string): Promise<void> => {
     if (version && isOlderVersion(version, OLDEST_SUPPORTED_LIB_VERSION)) {
         throw new Error(
             `The repository uses apify-test-tools ${version}, older than ${OLDEST_SUPPORTED_LIB_VERSION}, the oldest ` +
-                'version this CLI supports. Update apify-test-tools in package.json.',
+                'version this CLI supports. Update to @apify/test-tools in package.json.',
         );
     }
 };

@@ -114,12 +114,22 @@ instructions always match the workflow.
 
 ## Versioning and releases
 
+The npm package is `@apify/test-tools`; `publishConfig.access` keeps it public. The publish workflow uses
+`APIFY_SERVICE_ACCOUNT_NPM_TOKEN`, which needs permission to create and publish packages in the `@apify` scope.
+If switching to trusted publishing, configure it separately for the new package and `manual_publish_to_npm.yaml`.
+
+After the new package has a stable release available on npm, deprecate the old package:
+
+```sh
+npm deprecate apify-test-tools "Renamed to @apify/test-tools. Install @apify/test-tools and update your imports."
+```
+
 The workflows and the npm package live in one repo but ship on their own schedules:
 
-| What                                         | Consumers get it through                   | Ships when              |
-| -------------------------------------------- | ------------------------------------------ | ----------------------- |
-| the workflows and the CLI they call          | the `@workflows-v1` tag in `uses:`         | every master push       |
-| the lib (`testActor`, `describe`, matchers…) | `apify-test-tools` in their `package.json` | a stable release on npm |
+| What                                         | Consumers get it through                    | Ships when              |
+| -------------------------------------------- | ------------------------------------------- | ----------------------- |
+| the workflows and the CLI they call          | the `@workflows-v1` tag in `uses:`          | every master push       |
+| the lib (`testActor`, `describe`, matchers…) | `@apify/test-tools` in their `package.json` | a stable release on npm |
 
 The CLI is bundled with its dependencies into `.github/cli/apify-test-tools.mjs` (`npm run bundle`, run by the
 pre-commit hook and checked in CI), and the setup action runs it from there. Nothing is installed for it, so a tag is
@@ -129,7 +139,7 @@ that commit. The consumer's own `node_modules` is left alone, so their tests kee
 - **Workflow or CLI change** — merge it. `workflows-v1` moves once checks and tests pass, and it goes live. No
   release needed, even when a workflow starts using a new CLI feature: both are in the same commit.
 - **Lib change** — merge it, then cut a release when you want it out. Consumers pick it up when they update
-  `apify-test-tools`.
+  `@apify/test-tools`.
 
 The CLI and the lib in one job can be different versions, so the formats between them are a contract: the
 `ACTOR_BUILDS` JSON that `build` writes and the lib reads, and the vitest JSON report (with the run each test started on its `meta`) that `test` reads. Add

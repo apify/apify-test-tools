@@ -101,15 +101,16 @@ Consumers pin `@workflows-v1`, not `@master`. See [Versioning and releases](#ver
 pushing workflow changes.
 
 The reusable workflows load the composite actions with `uses: $/.github/actions/checkout-restore-dependencies` (and
-`$/.github/actions/humanize-duty`, `$/.github/actions/failure-signatures`, `$/.github/actions/review-prompt`), never
+`$/.github/actions/humanize-duty`, `$/.github/actions/failure-signatures`), never
 `apify/apify-test-tools/...@workflows-v1`. `$/` is the
 [self-repository syntax](https://github.blog/changelog/2026-07-30-reference-same-repository-actions-with-self-repository-syntax/):
 it resolves to this repo at the commit the workflow was called at. A hardcoded tag would hand a caller pinned to an
 older SHA, or to a branch, the action and CLI from the tag instead of from the commit they asked for.
 
-A reusable workflow runs with the caller's repo checked out and never gets its own, so `public_review` loads
-`.github/review-prompt.md` through `$/.github/actions/review-prompt`. The runner downloads this whole repo for a `$/`
-action, and it can do that while the repo is private, which an anonymous HTTP fetch cannot.
+`public_review` is the odd one out: it fetches `.github/review-prompt.md` over HTTP at run time, because a
+reusable workflow runs with the caller's repo checked out and never gets its own. With `prompt-ref` left empty it
+fetches from `job.workflow_repository` at `job.workflow_sha`, the commit the workflow itself came from, so the
+instructions always match the workflow.
 
 ## Versioning and releases
 

@@ -19,15 +19,14 @@ Always reference them at the `@workflows-v1` major tag, never at `@master`. See 
 They only run on GitHub Actions. On another CI platform, build the same steps with the [CLI](cli.md): the build,
 release, and test workflows below list the CLI commands they run.
 
-| Workflow                                                                                                         | Typical trigger                           | What it does                                                                   |
-| ---------------------------------------------------------------------------------------------------------------- | ----------------------------------------- | ------------------------------------------------------------------------------ |
-| [`public_pr-build-test.yaml`](#public_pr-build-testyaml)                                                         | `pull_request`                            | Builds the Actors a PR changes into `0.99` and tests them, plus static checks  |
-| [`public_push-build-latest.yaml`](#public_push-build-latestyaml)                                                 | `push` to `master`                        | Builds the changed Actors into their default version and announces the release |
-| [`public_platform-tests.yaml`](#public_platform-testsyaml)                                                       | `schedule`                                | Runs platform tests against the released builds and reports failures to Slack  |
-| [`public_review.yaml`](#public_reviewyaml)                                                                       | `pull_request` (`labeled`, `synchronize`) | Claude reviews the PR against the shared guidelines                            |
-| [`public_claude.yaml`](#public_claudeyaml)                                                                       | issue and PR comments, issue labels       | Claude acts on `@claude` mentions                                              |
-| [`public_stale-issues.yaml`](#public_stale-issuesyaml)                                                           | `schedule`                                | Warns owners of inactive issues, then closes them a month later                |
-| [`public_platform-tests-claude-investigate-and-fix.yaml`](#public_platform-tests-claude-investigate-and-fixyaml) | after a failed platform test job          | Claude investigates a failing platform test and opens an issue                 |
+| Workflow                                                         | Typical trigger                           | What it does                                                                   |
+| ---------------------------------------------------------------- | ----------------------------------------- | ------------------------------------------------------------------------------ |
+| [`public_pr-build-test.yaml`](#public_pr-build-testyaml)         | `pull_request`                            | Builds the Actors a PR changes into `0.99` and tests them, plus static checks  |
+| [`public_push-build-latest.yaml`](#public_push-build-latestyaml) | `push` to `master`                        | Builds the changed Actors into their default version and announces the release |
+| [`public_platform-tests.yaml`](#public_platform-testsyaml)       | `schedule`                                | Runs platform tests against the released builds and reports failures to Slack  |
+| [`public_review.yaml`](#public_reviewyaml)                       | `pull_request` (`labeled`, `synchronize`) | Claude reviews the PR against the shared guidelines                            |
+| [`public_claude.yaml`](#public_claudeyaml)                       | issue and PR comments, issue labels       | Claude acts on `@claude` mentions                                              |
+| [`public_stale-issues.yaml`](#public_stale-issuesyaml)           | `schedule`                                | Warns owners of inactive issues, then closes them a month later                |
 
 All of them run on `ubuntu-latest`. The jobs that need the repo's dependencies set up Node.js 24 and install them with
 `npm ci`, or with `pnpm install` when the repo has a `pnpm-lock.yaml` and no `package-lock.json`.
@@ -359,89 +358,6 @@ jobs:
             ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
 ```
 
-## `public_platform-tests-claude-investigate-and-fix.yaml`
-
-Optional. Call it after a failed platform test job. It runs in these stages:
-
-1. **Known failures** — a script, with no model, matches each failing test to open issues by its failure signature: a
-   hash of the test name and its first failure line, with numbers other than status and exit codes, IDs, URLs and times
-   stripped. Issues keep the signatures of the failures they cover in a hidden `<!-- platform-test-signatures [...] -->`
-   comment at the end of their body; keep it when editing an issue, or its failures go through the deduplication again.
-   In a public repo only issues opened by a bot or by the repo's owners, members or collaborators count, so nobody else
-   can plant signatures. If every failure matches, the covering issues get the run recorded and the job stops here.
-   Closing an issue stops it matching, so a regression is investigated again; deleting a signature from the comment does
-   the same for one failure.
-2. **Deduplication** — for the failures that matched nothing, a first check, on Sonnet by default, reads the failing
-   tests from the run's test report, works out what actually broke, and checks whether open issues already cover it.
-   The tests overlap a lot, so it judges by root cause, not by test. It can read the failing runs on the Apify
-   platform, but has no Redash access, and on GitHub it can only read issues. A match counts only if it is an open
-   issue. Each covering issue gets the run recorded in one comment that keeps a count and links to the latest runs,
-   updated in place so subscribers aren't notified every time. If open issues cover everything, the job stops here, so
-   a known bug isn't investigated in full on every scheduled run.
-3. **Investigation** — otherwise the main model investigates what isn't covered: the test logs, recent workflow runs,
-   and the failing run on the Apify platform (its log, dataset and key-value store). It opens a GitHub issue with its
-   findings and labels it `claude`.
-4. **Signatures** — each failure that matched nothing in stage 1 is recorded on the issue the deduplication named for
-   its test, or else on the issue the investigation opened, so the next run matches it in stage 1. When the
-   deduplication named an issue without saying which tests it covers or named a test the report doesn't have, or
-   several failures share a test name, like errors outside the tests, those failures aren't recorded and go through
-   the deduplication again next time.
-
-If the signature match or the deduplication can't give an answer, e.g. the run has no test report or the model fails,
-the next stage runs.
-
-| Input                | Type   | Default    | Description                                                                                                                                              |
-| -------------------- | ------ | ---------- | -------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `model`              | string | `opus`     | Claude model for the investigation                                                                                                                       |
-| `effort`             | string | `''`       | Claude effort level (`low`, `medium`, `high`, `xhigh`, `max`). Empty uses the Claude Code default                                                        |
-| `dedupe_model`       | string | `sonnet`   | Claude model that checks whether open issues already cover the failing tests, before the investigation                                                   |
-| `max_flakiness_runs` | number | `200`      | The most times Claude may re-run the failing Actor run to measure how often the failure happens                                                          |
-| `investigate_prompt` | string | (built in) | Prompt for the investigation phase. Override to change how issues are investigated, titled and described                                                 |
-| `priority_prompt`    | string | (built in) | Prompt for setting a new issue's Priority field from its impact and flakiness. Override to change how priority is judged, e.g. to set revenue thresholds |
-| `humanize_duty`      | string | `''`       | Where to record the developer who rewrites each new issue in plain language. `label` labels the issue `needs-humanize:<login>`. Off when empty           |
-
-`label` is the only supported `humanize_duty` value. It labels each new issue like `needs-humanize:alice`, in a separate
-job that never holds up the investigation. Any other value fails that job only.
-
-The developers are the individual users on the `*` rule of the repo's CODEOWNERS (`.github/CODEOWNERS`, `CODEOWNERS`, or
-`docs/CODEOWNERS`; the last `*` rule if there are several), in the order listed. Teams and emails are skipped. They take
-turns: the next issue goes to the developer after the one most recently labeled `needs-humanize:<login>`. The first
-issue, or one after that developer left CODEOWNERS, goes to a developer picked from the repo name, so repos don't all
-start with the same person. The rotation reads the labels back from the issues, so removing one gives that developer
-their turn again early. Without CODEOWNERS or any individual user on its `*` rule, the job logs a warning and adds no
-label. It uses `GITHUB_TOKEN` and needs no extra setup.
-
-Secrets: `ANTHROPIC_API_KEY`, `TESTER_APIFY_TOKEN`, and optionally `REDASH_API_KEY` and
-`AGENT_SKILLS_INTERNAL_GITHUB_TOKEN`.
-
-Runs are private to the account that started them, so `TESTER_APIFY_TOKEN` must be the token the tests ran the failing
-Actor with: its `testTokenEnvVar`.
-
-```yaml
-jobs:
-    platformTestsHourly:
-        uses: apify/apify-test-tools/.github/workflows/public_platform-tests.yaml@workflows-v1
-        with:
-            test-files-glob: 'test/platform/{hourly,hourly-without-pr}/**'
-            report-slack-channel: '#notif-my-repo'
-        secrets:
-            SLACK_BOT_TOKEN: ${{ secrets.SLACK_BOT_TOKEN }}
-            CONFIG_SECRETS: |
-                {
-                    "APIFY_TOKEN_MYTEAM": "${{ secrets.APIFY_TOKEN_MYTEAM }}",
-                    "APIFY_TOKEN_PARTNER": "${{ secrets.APIFY_TOKEN_PARTNER }}"
-                }
-
-    handle-failure:
-        needs: platformTestsHourly
-        if: ${{ failure() }}
-        uses: apify/apify-test-tools/.github/workflows/public_platform-tests-claude-investigate-and-fix.yaml@workflows-v1
-        secrets:
-            ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
-            # The token the tests ran the Actors with, so Claude can read the failing run
-            TESTER_APIFY_TOKEN: ${{ secrets.APIFY_TOKEN_MYTEAM }}
-```
-
 ## `public_stale-issues.yaml`
 
 Optional. Wraps [`actions/stale`](https://github.com/actions/stale) to warn on inactive GitHub issues, then close them
@@ -531,17 +447,14 @@ it.
 The workflows don't turn secrets into job-wide environment variables, so a secret is only visible to the steps that
 need it:
 
-| Secret                               | Reaches                                                                                                                                                                                           |
-| ------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `NPM_TOKEN`                          | the dependency install steps only, as both `NPM_TOKEN` and `NODE_AUTH_TOKEN`. Use a read-only token: npm granular tokens can be read-only, classic automation tokens can publish                  |
-| build tokens (`buildTokenEnvVar`)    | the build and `delete-old-builds` steps only                                                                                                                                                      |
-| test tokens (`testTokenEnvVar`)      | the test step only. A token that is also a build token reaches the build steps too                                                                                                                |
-| `TESTER_APIFY_TOKEN`                 | the Claude investigation step: the Apify MCP server's token for reading the failing run, its log, and its storages, and Claude's token for re-running it to measure how often the failure happens |
-| `SLACK_BOT_TOKEN`                    | the `notify` steps only                                                                                                                                                                           |
-| `PAGERDUTY_INTEGRATION_KEY`          | the PagerDuty notification steps of `public_platform-tests.yaml` only; optional, requires `pagerduty-severity`                                                                                    |
-| `ANTHROPIC_API_KEY`                  | the Claude steps only                                                                                                                                                                             |
-| `REDASH_API_KEY`                     | the Claude investigation step: the Redash MCP server's key for measuring the failure's impact. Optional                                                                                           |
-| `AGENT_SKILLS_INTERNAL_GITHUB_TOKEN` | the investigation job's checkout of the internal agent skills repository only, for its Redash plugin. Optional                                                                                    |
+| Secret                            | Reaches                                                                                                                                                                          |
+| --------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `NPM_TOKEN`                       | the dependency install steps only, as both `NPM_TOKEN` and `NODE_AUTH_TOKEN`. Use a read-only token: npm granular tokens can be read-only, classic automation tokens can publish |
+| build tokens (`buildTokenEnvVar`) | the build and `delete-old-builds` steps only                                                                                                                                     |
+| test tokens (`testTokenEnvVar`)   | the test step only. A token that is also a build token reaches the build steps too                                                                                               |
+| `SLACK_BOT_TOKEN`                 | the `notify` steps only                                                                                                                                                          |
+| `PAGERDUTY_INTEGRATION_KEY`       | the PagerDuty notification steps of `public_platform-tests.yaml` only; optional, requires `pagerduty-severity`                                                                   |
+| `ANTHROPIC_API_KEY`               | the Claude steps only                                                                                                                                                            |
 
 The build and test steps get only the tokens the config declares for that step: a secret that merely looks like an
 Apify token is not passed on, and `CONFIG_SECRETS` itself never reaches the CLI.

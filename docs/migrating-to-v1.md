@@ -90,8 +90,6 @@ Before v1, every platform test ran its Actor with `TESTER_APIFY_TOKEN`. In v1, a
 `testTokenEnvVar`, or its own. The test token decides:
 
 - Which account the test runs start in, and whose usage they count against.
-- Which token the Claude investigation workflow needs to read a failed run. See
-  [The Claude investigation workflow](#the-claude-investigation-workflow).
 - Whether server interface tests can run an Actor's PR build.
 
 ### Token permissions
@@ -192,26 +190,6 @@ build token, for example `"TESTER_APIFY_TOKEN": "${{ secrets.TESTER_APIFY_TOKEN 
 A token the config names but `CONFIG_SECRETS` leaves out is a warning in the build or test step, and the tests of its
 Actors fail with an error naming it. To pass all of the repository's secrets in `CONFIG_SECRETS` instead of listing
 them, see [Secrets](workflows.md#secrets).
-
-### The Claude investigation workflow
-
-`public_platform-tests-claude-investigate-and-fix.yaml` still takes `TESTER_APIFY_TOKEN`: Claude reads and re-runs the
-failed run with it. Runs are private to the account that started them, so pass the token your tests ran the Actors
-with.
-
-It no longer takes `NPM_TOKEN`: remove it from the job's `secrets:`, or the workflow fails with `Invalid secret,
-NPM_TOKEN is not defined in the referenced workflow`.
-
-```yaml
-handle-failure:
-    needs: platformTestsDaily
-    if: ${{ failure() }}
-    uses: apify/apify-test-tools/.github/workflows/public_platform-tests-claude-investigate-and-fix.yaml@workflows-v1
-    secrets:
-        ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
-        # The token the tests ran the Actors with
-        TESTER_APIFY_TOKEN: ${{ secrets.APIFY_TOKEN_MYTEAM }}
-```
 
 ## Update the tests
 
@@ -335,9 +313,7 @@ Skip this if you only use the workflows.
 | `Failed failedRequests check, expected 0, got no statistics record SDK_CRAWLER_STATISTICS_* or CRAWLEE_CRAWLER_STATISTICS_*.` | Set `failedRequests: null` for an Actor without a Crawlee crawler                                                       |
 | A `chargedEventCounts` check passes although an unlisted event was charged                                                    | Add `strictChargedEventCounts: true`                                                                                    |
 | `Invalid secret, TESTER_APIFY_TOKEN is not defined in the referenced workflow`                                                | Remove it from the `secrets:` of the PR and scheduled test workflows                                                    |
-| `Invalid secret, NPM_TOKEN is not defined in the referenced workflow`, from the investigation workflow                        | Remove `NPM_TOKEN` from its `secrets:`, see [The Claude investigation workflow](#the-claude-investigation-workflow)     |
 | ``Warning: … declares … as `…`, but the CONFIG_SECRETS secret has no such entry``, for example with `secrets: inherit`        | List the secrets by name, with every Apify token in `CONFIG_SECRETS`. See [Switch the workflows](#switch-the-workflows) |
-| Claude's investigation can't find the failed run                                                                              | Pass it the token the tests ran with. See [The Claude investigation workflow](#the-claude-investigation-workflow)       |
 | `ERR_PACKAGE_PATH_NOT_EXPORTED`                                                                                               | [Import from the package root](#import-from-the-package-root)                                                           |
 | `Module '"apify-test-tools"' has no exported member 'testStandbyActor'` or `testStandbyActor is not a function`               | [Rename it to `testServerInterfaceActor`](#server-interface-tests)                                                      |
 | `Property 'callStandby' does not exist` or `callStandby is not a function`                                                    | [Use `fetchServer`](#server-interface-tests)                                                                            |

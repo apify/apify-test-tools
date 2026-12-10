@@ -156,6 +156,7 @@ artifact.
 | ---------------------- | ------ | ------------------ | --------------------------------------------------------------------------------------------------------------------------- |
 | `test-files-glob`      | string | `test/platform/**` | Glob of the test files to run, from the repo root. Empty means the default. See [Splitting the tests](#splitting-the-tests) |
 | `report-slack-channel` | string | `''`               | Slack channel for failed tests. Empty skips Slack                                                                           |
+| `pagerduty-severity`   | string | none               | Optional production E2E incident severity: `critical` or `warning`. Requires the `PAGERDUTY_INTEGRATION_KEY` secret         |
 
 Secrets: `CONFIG_SECRETS` with each Actor's `testTokenEnvVar`, `SLACK_BOT_TOKEN` when `report-slack-channel` is set,
 and optionally `NPM_TOKEN`.
@@ -212,6 +213,56 @@ jobs:
                     "APIFY_TOKEN_PARTNER": "${{ secrets.APIFY_TOKEN_PARTNER }}"
                 }
 ```
+
+### PagerDuty (optional)
+
+To enable PagerDuty for production E2E tests, store an Events API V2 integration key as a repository or organization
+Actions secret, for example `PAGERDUTY_INTEGRATION_KEY`. Pass it as `PAGERDUTY_INTEGRATION_KEY` in the calling job's
+`secrets:` block and explicitly choose `pagerduty-severity` in `with:`. Both must be nonempty; omitting either skips
+the entire integration. There is no default severity. Choose `critical` for high urgency (phone and Slack) or
+`warning` for low urgency (Slack only); the PagerDuty service's urgency and notification routing are configured
+separately. Only these two lowercase values are accepted. Invalid severity is reported as a step error and skips
+notifications without changing the test result.
+
+```yaml
+name: Production E2E tests
+
+on:
+    schedule:
+        - cron: '0 * * * *'
+    workflow_dispatch:
+
+jobs:
+    platformTests:
+        uses: apify/apify-test-tools/.github/workflows/public_platform-tests.yaml@workflows-v0
+        with:
+            pagerduty-severity: critical # Or warning; each team must choose explicitly
+        secrets:
+            PAGERDUTY_INTEGRATION_KEY: ${{ secrets.PAGERDUTY_INTEGRATION_KEY }}
+            CONFIG_SECRETS: |
+                {
+                    "APIFY_TOKEN_MYTEAM": "${{ secrets.APIFY_TOKEN_MYTEAM }}"
+                }
+```
+
+A failed **Test** step sends a `trigger` event with the configured severity, the summary
+`Production E2E tests failed: <owner/repo>` and a direct link to the current workflow run. A successful **Test** step
+sends a `resolve` event on every run. PagerDuty ignores resolves with no matching open incident. Both events use
+the same integration key and `github.workflow_ref` as the deduplication key, for example
+`<owner/repo>/.github/workflows/production-e2e.yaml@refs/heads/main`. Repeated failures update one open incident per
+calling workflow file and ref. There is no incident ID tracking or additional lookup request.
+
+Cancelled runs and skipped tests send neither event. Slack or artifact upload failures do not affect the event
+chosen; PagerDuty HTTP errors fail the notification step, with the response body in its logs. Notification steps
+use `continue-on-error`, so their failures do not change the job's original result.
+The integration key is passed to the PagerDuty HTTP requests and is masked by GitHub in logs. PagerDuty is supported
+only here, for released production builds on `master` or `main`, not in development or staging test workflows.
+
+The integration assumes runs of the same production workflow do not overlap: hourly runs should finish well
+before the next run. Calls from the same workflow file and ref share one incident: a successful run resolves it
+even if that call selects a different test subset. Use a single production test suite per calling workflow when
+enabling PagerDuty. Different workflow files have separate incidents; changing the workflow file path or ref
+changes the deduplication key.
 
 ## Splitting the tests
 
@@ -310,20 +361,34 @@ jobs:
 
 ## `public_platform-tests-claude-investigate-and-fix.yaml`
 
-Optional. Call it after a failed platform test job. It runs in two stages:
+Optional. Call it after a failed platform test job. It runs in these stages:
 
-1. **Deduplication** — a first check, on Sonnet by default, reads the failing tests from the run's test report, works
-   out what actually broke, and checks whether open issues already cover it. The tests overlap a lot, so it judges by
-   root cause, not by test. It can read the failing runs on the Apify platform, but has no Redash access, and on
-   GitHub it can only read issues. A match counts only if it is an open issue. Each covering issue gets the run
-   recorded in one comment that keeps a count and links to the latest runs, updated in place so subscribers aren't
-   notified every time. If open issues cover everything, the job stops here, so a known bug isn't investigated in full
-   on every scheduled run.
-2. **Investigation** — otherwise the main model investigates what isn't covered: the test logs, recent workflow runs,
+1. **Known failures** — a script, with no model, matches each failing test to open issues by its failure signature: a
+   hash of the test name and its first failure line, with numbers other than status and exit codes, IDs, URLs and times
+   stripped. Issues keep the signatures of the failures they cover in a hidden `<!-- platform-test-signatures [...] -->`
+   comment at the end of their body; keep it when editing an issue, or its failures go through the deduplication again.
+   In a public repo only issues opened by a bot or by the repo's owners, members or collaborators count, so nobody else
+   can plant signatures. If every failure matches, the covering issues get the run recorded and the job stops here.
+   Closing an issue stops it matching, so a regression is investigated again; deleting a signature from the comment does
+   the same for one failure.
+2. **Deduplication** — for the failures that matched nothing, a first check, on Sonnet by default, reads the failing
+   tests from the run's test report, works out what actually broke, and checks whether open issues already cover it.
+   The tests overlap a lot, so it judges by root cause, not by test. It can read the failing runs on the Apify
+   platform, but has no Redash access, and on GitHub it can only read issues. A match counts only if it is an open
+   issue. Each covering issue gets the run recorded in one comment that keeps a count and links to the latest runs,
+   updated in place so subscribers aren't notified every time. If open issues cover everything, the job stops here, so
+   a known bug isn't investigated in full on every scheduled run.
+3. **Investigation** — otherwise the main model investigates what isn't covered: the test logs, recent workflow runs,
    and the failing run on the Apify platform (its log, dataset and key-value store). It opens a GitHub issue with its
    findings and labels it `claude`.
+4. **Signatures** — each failure that matched nothing in stage 1 is recorded on the issue the deduplication named for
+   its test, or else on the issue the investigation opened, so the next run matches it in stage 1. When the
+   deduplication named an issue without saying which tests it covers or named a test the report doesn't have, or
+   several failures share a test name, like errors outside the tests, those failures aren't recorded and go through
+   the deduplication again next time.
 
-If the deduplication can't give an answer, e.g. the run has no test report or the model fails, the investigation runs.
+If the signature match or the deduplication can't give an answer, e.g. the run has no test report or the model fails,
+the next stage runs.
 
 | Input                | Type   | Default    | Description                                                                                                                                              |
 | -------------------- | ------ | ---------- | -------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -336,7 +401,7 @@ If the deduplication can't give an answer, e.g. the run has no test report or th
 | `humanize_duty`      | string | `''`       | Where to record the developer who rewrites each new issue in plain language. `label` labels the issue `needs-humanize:<login>`. Off when empty           |
 
 `label` is the only supported `humanize_duty` value. It labels each new issue like `needs-humanize:alice`, in a separate
-job that never holds up the investigate or fix phase. Any other value fails that job only.
+job that never holds up the investigation. Any other value fails that job only.
 
 The developers are the individual users on the `*` rule of the repo's CODEOWNERS (`.github/CODEOWNERS`, `CODEOWNERS`, or
 `docs/CODEOWNERS`; the last `*` rule if there are several), in the order listed. Teams and emails are skipped. They take
@@ -346,7 +411,8 @@ start with the same person. The rotation reads the labels back from the issues, 
 their turn again early. Without CODEOWNERS or any individual user on its `*` rule, the job logs a warning and adds no
 label. It uses `GITHUB_TOKEN` and needs no extra setup.
 
-Secrets: `ANTHROPIC_API_KEY`, `TESTER_APIFY_TOKEN`, and optionally `REDASH_API_KEY` and `AGENT_SKILLS_INTERNAL_GITHUB_TOKEN`.
+Secrets: `ANTHROPIC_API_KEY`, `TESTER_APIFY_TOKEN`, and optionally `REDASH_API_KEY` and
+`AGENT_SKILLS_INTERNAL_GITHUB_TOKEN`.
 
 Runs are private to the account that started them, so `TESTER_APIFY_TOKEN` must be the token the tests ran the failing
 Actor with: its `testTokenEnvVar`.
@@ -382,10 +448,10 @@ Optional. Wraps [`actions/stale`](https://github.com/actions/stale) to warn on i
 as **not planned** 30 days later if still inactive. Locked issues are skipped. Pull requests use the same thresholds,
 with the `Stale` label and no warning or closing comments.
 
-| Input             | Type   | Default | Description                                                             |
-| ----------------- | ------ | ------- | ----------------------------------------------------------------------- |
-| `stale-months`    | number | `6`     | Optional whole number of inactive months (1–12); one month = 30 days    |
-| `comment-postfix` | string | `''`    | Optional postfix message to add at the end of the stale warning comment |
+| Input             | Type   | Default | Description                                                  |
+| ----------------- | ------ | ------- | ------------------------------------------------------------ |
+| `stale-months`    | number | `6`     | Whole number of inactive months (1–12). One month = 30 days  |
+| `comment-postfix` | string | `''`    | Text added at the end of the warning comment, e.g. @mentions |
 
 ```yaml
 name: Close stale issues
@@ -412,18 +478,18 @@ With `stale-months: 6`, an issue is labeled `stale` and warned after 180 days wi
 another 30 inactive days. When you adopt the workflow, older issues also get the full 30-day warning. Each scheduled run
 acts on the issues past the threshold, and a large backlog is processed over several runs.
 
-The warning comment uses [GitHub's normal issue notifications](https://docs.github.com/en/subscriptions-and-notifications/reference/inbox-filters),
-including notifications for assigned issues, subject to each user's notification settings. It does not add explicit
-@mentions unless supplied in `comment-postfix`. Subsequent activity causes `actions/stale` to remove the stale label
-and restart the inactivity period.
+The warning comment reaches people through
+[GitHub's normal issue notifications](https://docs.github.com/en/subscriptions-and-notifications/reference/inbox-filters)
+(including for assigned issues), subject to each user's settings. It adds no @mentions beyond those in
+`comment-postfix`. Any later activity removes the `stale` label and restarts the inactivity period.
 
-The caller must grant `issues: write` as shown above. By default, the workflow uses the automatic `GITHUB_TOKEN`;
-no additional secrets, checkout, project dependencies, or Apify configuration are needed.
+The caller must grant `issues: write`, as shown above. By default the workflow uses the automatic `GITHUB_TOKEN` and
+needs no secrets, checkout, project dependencies, or Apify configuration.
 
-For `@org/team` mentions in `comment-postfix`, optionally pass `STALE_ISSUES_TOKEN` as shown above, mapped to your
-repository or organization secret containing a PAT with repository **Issues: write** and organization **Members: read**
-permissions. The token is passed to `actions/stale` as `repo-token`. If omitted or empty, it falls back to
-`GITHUB_TOKEN`. Team notifications must be [enabled for the team](https://docs.github.com/en/organizations/organizing-members-into-teams/configuring-team-notifications).
+To mention a team (`@org/team`) in `comment-postfix`, pass `STALE_ISSUES_TOKEN`, as shown above: a PAT with repository
+**Issues: write** and organization **Members: read** permissions. The workflow hands it to `actions/stale` as
+`repo-token`, and uses `GITHUB_TOKEN` when it's empty. The team must also have
+[notifications enabled](https://docs.github.com/en/organizations/organizing-members-into-teams/configuring-team-notifications).
 
 ## Secrets
 
@@ -472,6 +538,7 @@ need it:
 | test tokens (`testTokenEnvVar`)      | the test step only. A token that is also a build token reaches the build steps too                                                                                                                |
 | `TESTER_APIFY_TOKEN`                 | the Claude investigation step: the Apify MCP server's token for reading the failing run, its log, and its storages, and Claude's token for re-running it to measure how often the failure happens |
 | `SLACK_BOT_TOKEN`                    | the `notify` steps only                                                                                                                                                                           |
+| `PAGERDUTY_INTEGRATION_KEY`          | the PagerDuty notification steps of `public_platform-tests.yaml` only; optional, requires `pagerduty-severity`                                                                                    |
 | `ANTHROPIC_API_KEY`                  | the Claude steps only                                                                                                                                                                             |
 | `REDASH_API_KEY`                     | the Claude investigation step: the Redash MCP server's key for measuring the failure's impact. Optional                                                                                           |
 | `AGENT_SKILLS_INTERNAL_GITHUB_TOKEN` | the investigation job's checkout of the internal agent skills repository only, for its Redash plugin. Optional                                                                                    |

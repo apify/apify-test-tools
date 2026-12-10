@@ -3,7 +3,15 @@
 All notable changes to this project will be documented in this file.
 
 <!-- git-cliff-unreleased-start -->
-## 0.11.1 - **not yet released**
+## 1.0.1 - **not yet released**
+
+### 🚀 Features
+
+- **pagerDuty:** Incident raising&#x2F;resolution off of e2e ([#275](https://github.com/apify/apify-test-tools/pull/275)) ([41a3e38](https://github.com/apify/apify-test-tools/commit/41a3e389eeff524c48738ff11580933f1b6a8636)) by [@JuanGalilea](https://github.com/JuanGalilea)
+
+
+<!-- git-cliff-unreleased-end -->
+## [1.0.0](https://github.com/apify/apify-test-tools/releases/tag/v1.0.0) (2026-12-07)
 
 ### 🚀 Features
 
@@ -13,6 +21,7 @@ All notable changes to this project will be documented in this file.
 - **workflows:** Record who humanizes new investigate-and-fix issues ([#253](https://github.com/apify/apify-test-tools/pull/253)) ([7df9c6f](https://github.com/apify/apify-test-tools/commit/7df9c6f3b6adbed5ffc8acbc40e0245373433c58)) by [@poshengchiang](https://github.com/poshengchiang)
 - Target standby builds directly with X-Actor-Build ([#233](https://github.com/apify/apify-test-tools/pull/233)) ([5fb376f](https://github.com/apify/apify-test-tools/commit/5fb376fe60dadbe5bbb3e9505e60badb8bfc9b71)) by [@JuanGalilea](https://github.com/JuanGalilea)
 - **lib:** Rename standby to server interface ([#263](https://github.com/apify/apify-test-tools/pull/263)) ([dcfce8e](https://github.com/apify/apify-test-tools/commit/dcfce8e8d246929ab1af0dcd925ce57152169928)) by [@metalwarrior665](https://github.com/metalwarrior665)
+- [**breaking**] V1 transition ([#252](https://github.com/apify/apify-test-tools/pull/252)) ([2524ebf](https://github.com/apify/apify-test-tools/commit/2524ebfad2ae22db78d048cfa0e11a9d3e08f5e4)) by [@metalwarrior665](https://github.com/metalwarrior665), closes [#35](https://github.com/apify/apify-test-tools/issues/35), [#44](https://github.com/apify/apify-test-tools/issues/44), [#111](https://github.com/apify/apify-test-tools/issues/111), [#149](https://github.com/apify/apify-test-tools/issues/149)
 
 ### 🐛 Bug Fixes
 
@@ -22,7 +31,6 @@ All notable changes to this project will be documented in this file.
 - **get-affected-actors:** Match file entries in overrideActorContext ([#259](https://github.com/apify/apify-test-tools/pull/259)) ([416c022](https://github.com/apify/apify-test-tools/commit/416c022d4082c4a7cf89ca50787fa58e4af90843)) by [@harshmaur](https://github.com/harshmaur), closes [#257](https://github.com/apify/apify-test-tools/issues/257)
 
 
-<!-- git-cliff-unreleased-end -->
 ## [0.11.0](https://github.com/apify/apify-test-tools/releases/tag/v0.11.0) (2026-11-10)
 
 ### 🚀 Features

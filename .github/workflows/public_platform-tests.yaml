@@ -13,6 +13,10 @@ on:
                 type: string
                 default: ''
                 required: false
+            pagerduty-severity:
+                type: string
+                required: false
+                description: 'Production E2E incident severity: critical or warning. Empty disables PagerDuty.'
         # Every secret is optional. The tests run each Actor with its `testTokenEnvVar` from
         # apify-test-tools.config.json. Those names differ per repo, so the tokens come packed in CONFIG_SECRETS. See
         # the Secrets section of docs/workflows.md.
@@ -29,12 +33,19 @@ on:
             SLACK_BOT_TOKEN:
                 required: false
                 description: Slack token for reporting test results.
+            PAGERDUTY_INTEGRATION_KEY:
+                required: false
+                description: PagerDuty Events API V2 integration key. Requires pagerduty-severity.
 
 jobs:
     scheduledPlatformTests:
         name: Scheduled Platform tests
         if: github.ref == 'refs/heads/master' || github.ref == 'refs/heads/main'
         runs-on: ubuntu-latest
+        env:
+            # The integration key reaches the PagerDuty steps only.
+            PAGERDUTY_ENABLED: ${{ secrets.PAGERDUTY_INTEGRATION_KEY != '' && inputs.pagerduty-severity != '' }}
+            PAGERDUTY_DEDUP_KEY: ${{ github.workflow_ref }}
         steps:
             - name: Setup repository and dependencies
               id: setup
@@ -96,3 +107,66 @@ jobs:
                   path: |
                       ./test-output.json
                       ./test-report.json
+
+            # Use the Test step's outcome, so Slack/artifact failures cannot trigger an incident or block recovery.
+            # Invalid configuration and notification errors stay visible without changing the test result.
+            - name: Validate PagerDuty severity
+              id: pagerduty-config
+              if: ${{ !cancelled() && env.PAGERDUTY_ENABLED == 'true' && (steps.test.outcome == 'failure' || steps.test.outcome == 'success') }}
+              continue-on-error: true
+              shell: bash
+              env:
+                  PAGERDUTY_SEVERITY: ${{ inputs.pagerduty-severity }}
+              run: |
+                  case "$PAGERDUTY_SEVERITY" in
+                      critical|warning) ;;
+                      *)
+                          echo "::error::pagerduty-severity must be critical or warning."
+                          exit 1
+                          ;;
+                  esac
+
+            - name: Trigger PagerDuty incident
+              if: ${{ !cancelled() && env.PAGERDUTY_ENABLED == 'true' && steps.pagerduty-config.outcome == 'success' && steps.test.outcome == 'failure' }}
+              continue-on-error: true
+              env:
+                  PAGERDUTY_INTEGRATION_KEY: ${{ secrets.PAGERDUTY_INTEGRATION_KEY }}
+                  PAGERDUTY_SEVERITY: ${{ inputs.pagerduty-severity }}
+              run: |
+                  payload=$(jq --null-input \
+                      --arg routing_key "$PAGERDUTY_INTEGRATION_KEY" \
+                      --arg dedup_key "$PAGERDUTY_DEDUP_KEY" \
+                      --arg severity "$PAGERDUTY_SEVERITY" \
+                      --arg repository "$GITHUB_REPOSITORY" \
+                      --arg client_url "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID" \
+                      '{
+                          payload: {
+                              summary: ("Production E2E tests failed: " + $repository),
+                              severity: $severity,
+                              source: $repository
+                          },
+                          routing_key: $routing_key,
+                          dedup_key: $dedup_key,
+                          event_action: "trigger",
+                          client: "GitHub Actions",
+                          client_url: $client_url
+                      }')
+                  curl --fail-with-body --request 'POST' \
+                      --url 'https://events.pagerduty.com/v2/enqueue' \
+                      --header 'Content-Type: application/json' \
+                      --data "$payload"
+
+            - name: Resolve PagerDuty incident
+              if: ${{ !cancelled() && env.PAGERDUTY_ENABLED == 'true' && steps.pagerduty-config.outcome == 'success' && steps.test.outcome == 'success' }}
+              continue-on-error: true
+              env:
+                  PAGERDUTY_INTEGRATION_KEY: ${{ secrets.PAGERDUTY_INTEGRATION_KEY }}
+              run: |
+                  payload=$(jq --null-input \
+                      --arg routing_key "$PAGERDUTY_INTEGRATION_KEY" \
+                      --arg dedup_key "$PAGERDUTY_DEDUP_KEY" \
+                      '{routing_key: $routing_key, dedup_key: $dedup_key, event_action: "resolve"}')
+                  curl --fail-with-body --request 'POST' \
+                      --url 'https://events.pagerduty.com/v2/enqueue' \
+                      --header 'Content-Type: application/json' \
+                      --data "$payload"

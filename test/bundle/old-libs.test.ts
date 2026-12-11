@@ -60,7 +60,7 @@ describe.each(['@apify/test-tools', 'apify-test-tools'])('test with %s', (packag
         const result = runTest(await repoWithLibVersion(packageName, '0.11.0'));
         expect(result.status).toBe(1);
         expect(result.stderr).toContain(
-            `apify-test-tools 0.11.0, older than ${OLDEST_SUPPORTED_LIB_VERSION}, the oldest version this CLI supports`,
+            `${packageName} 0.11.0, older than ${OLDEST_SUPPORTED_LIB_VERSION}, the oldest version this CLI supports`,
         );
         expect(result.stdout).toBe('');
     });

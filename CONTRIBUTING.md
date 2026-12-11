@@ -114,15 +114,8 @@ instructions always match the workflow.
 
 ## Versioning and releases
 
-The npm package is `@apify/test-tools`; `publishConfig.access` keeps it public. The publish workflow uses
-`APIFY_SERVICE_ACCOUNT_NPM_TOKEN`, which needs permission to create and publish packages in the `@apify` scope.
-If switching to trusted publishing, configure it separately for the new package and `manual_publish_to_npm.yaml`.
-
-After the new package has a stable release available on npm, deprecate the old package:
-
-```sh
-npm deprecate apify-test-tools "Renamed to @apify/test-tools. Install @apify/test-tools and update your imports."
-```
+The npm package is `@apify/test-tools`; `publishConfig.access` keeps it public.
+`manual_publish_to_npm.yaml` publishes it with npm trusted publishing (OIDC), so no npm token is involved.
 
 The workflows and the npm package live in one repo but ship on their own schedules:
 

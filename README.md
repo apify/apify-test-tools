@@ -75,10 +75,6 @@ one, and `tsc --noEmit` otherwise.
 npm i -D @apify/test-tools
 ```
 
-Previously published as `apify-test-tools`. To migrate, uninstall `apify-test-tools`, install `@apify/test-tools`, and
-update your test imports. The `apify-test-tools` binary, `apify-test-tools.config.json`, and GitHub workflow URLs stay
-the same.
-
 - Requires Node.js 22.12+, 24, or 26+, and Vitest 5 or later
 - Make sure `target` and `module` in your `tsconfig.json`'s `compilerOptions` are set to `ES2022`
 - Every Actor must already have at least one build under its default build tag (usually `latest`), built

@@ -20,8 +20,14 @@ writeFileSync(PKG_JSON_PATH, `${JSON.stringify(pkgJson, null, 2)}\n`);
 function addBetaSuffixToVersion(version) {
     const result = spawnSync('npm', ['show', PACKAGE_NAME, 'versions', '--json'], { encoding: 'utf8' });
     if (result.error) throw result.error;
-    const response = JSON.parse(result.stdout);
-    // A renamed package has no published versions yet. Other registry errors must still fail the release.
+    let response;
+    try {
+        response = JSON.parse(result.stdout);
+    } catch (error) {
+        if (result.stderr) throw new Error(result.stderr);
+        throw error;
+    }
+    // A package that was never published has no versions. Other registry errors must still fail the release.
     if (result.status !== 0 && response.error?.code !== 'E404') {
         throw new Error(result.stderr || JSON.stringify(response));
     }

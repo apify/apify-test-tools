@@ -18,6 +18,7 @@ if (JSON.stringify(process.argv.slice(2)) !== JSON.stringify(['show', '@apify/te
     throw new Error('Unexpected npm arguments');
 }
 process.stdout.write(process.env.NPM_RESPONSE);
+process.stderr.write(process.env.NPM_STDERR);
 process.exit(Number(process.env.NPM_STATUS));
 `,
         { mode: 0o755 },
@@ -29,7 +30,7 @@ afterAll(async () => {
     if (npmDir) await rm(npmDir, { recursive: true, force: true });
 });
 
-const runRelease = async (response: unknown, status = 0) => {
+const runRelease = async (response: unknown, status = 0, output: { stdout?: string; stderr?: string } = {}) => {
     const repoDir = await mkdtemp(path.join(os.tmpdir(), 'beta-release-'));
     repoDirs.push(repoDir);
     const script = path.join(repoDir, '.github/scripts/before-beta-release.js');
@@ -41,7 +42,8 @@ const runRelease = async (response: unknown, status = 0) => {
         encoding: 'utf8',
         env: {
             PATH: npmDir,
-            NPM_RESPONSE: JSON.stringify(response),
+            NPM_RESPONSE: output.stdout ?? JSON.stringify(response),
+            NPM_STDERR: output.stderr ?? '',
             NPM_STATUS: String(status),
         },
     });
@@ -76,6 +78,15 @@ describe('before-beta-release.js', () => {
         const result = await runRelease(['1.0.1']);
         expect(result.status).toBe(1);
         expect(result.stderr).toContain('A release with version 1.0.1 already exists');
+        expect(result.version).toBe('1.0.1');
+    });
+
+    it.each(['', 'Service unavailable'])('preserves npm stderr when stdout is invalid JSON: %j', async (stdout) => {
+        const stderr = 'npm error code E503: registry unavailable';
+        const result = await runRelease(undefined, 1, { stdout, stderr });
+        expect(result.status).toBe(1);
+        expect(result.stderr).toContain(stderr);
+        expect(result.stderr).not.toContain('SyntaxError');
         expect(result.version).toBe('1.0.1');
     });
 });

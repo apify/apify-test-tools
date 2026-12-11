@@ -49,5 +49,3 @@ jobs:
               run: npm run build
             - name: Publish
               run: npm publish --provenance --tag ${{ inputs.tag }}
-              env:
-                  NODE_AUTH_TOKEN: ${{ secrets.APIFY_SERVICE_ACCOUNT_NPM_TOKEN }}

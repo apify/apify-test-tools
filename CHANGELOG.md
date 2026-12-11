@@ -2,8 +2,7 @@
 
 All notable changes to this project will be documented in this file.
 
-<!-- git-cliff-unreleased-start -->
-## 1.0.1 - **not yet released**
+## [1.0.1](https://github.com/apify/apify-test-tools/releases/tag/v1.0.1) (2026-12-11)
 
 ### 🚀 Features
 
@@ -15,8 +14,11 @@ All notable changes to this project will be documented in this file.
 - **workflows:** Load the review prompt through a $&#x2F; action ([e4acf09](https://github.com/apify/apify-test-tools/commit/e4acf094cd549f31368f2ad8606084927efe920c)) by [@artogahr](https://github.com/artogahr)
 - Wait for `chargedEventCounts` in `toFinishWith` ([#34](https://github.com/apify/apify-test-tools/pull/34)) ([39df6d5](https://github.com/apify/apify-test-tools/commit/39df6d539f25c54e5d73354c522e39627dbfdbcf)) by [@metalwarrior665](https://github.com/metalwarrior665)
 
+### Debug
 
-<!-- git-cliff-unreleased-end -->
+- Add comment for manual stable release workflow ([#46](https://github.com/apify/apify-test-tools/pull/46)) ([ae287be](https://github.com/apify/apify-test-tools/commit/ae287be028dff78a7f89c3ca81fce8ad77bf3875)) by [@metalwarrior665](https://github.com/metalwarrior665)
+
+
 ## [1.0.0](https://github.com/apify/apify-test-tools/releases/tag/v1.0.0) (2026-12-07)
 
 ### 🚀 Features

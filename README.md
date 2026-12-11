@@ -54,6 +54,7 @@ This README covers what you need to get a repo running. The full reference lives
 
 - [Vitest library API](docs/lib.md): `testActor`, `testServerInterfaceActor`, `RunTestResult`, matchers, and running
   tests locally
+- [Ad-hoc Actors](docs/lib.md#ad-hoc-actors): testing an SDK or framework by building Actors from the local checkout
 - [CLI API](docs/cli.md): every command, change detection, releasing, and building locally
 - [Workflow API](docs/workflows.md): every GitHub workflow, its inputs and secrets, and versioning
 - [Migrating to v1](docs/migrating-to-v1.md): updating a repository from `@workflows-v0` and a library before 1.0

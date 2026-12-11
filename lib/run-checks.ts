@@ -2,6 +2,10 @@ import { STATISTICS_KEY_PREFIXES, TO_FINISH_WITH_OPTIONS } from './consts.js';
 import { MissingStatisticsError } from './missing-statistics-error.js';
 import type { RunTestResult } from './run-test-result.js';
 import type { CrawlerStatistics, Interval, ToFinishWithOptions, ToFinishWithOptionsWithDefaults } from './types.js';
+import { sleep } from './utils.js';
+
+const CHARGED_EVENTS_POLL_INTERVAL_MS = 5_000;
+const CHARGED_EVENTS_TIMEOUT_MS = 60_000;
 
 type Check = {
     name: string;
@@ -122,6 +126,29 @@ const statisticsChecks = async (run: RunTestResult, options: ToFinishWithOptions
 };
 
 /**
+ * The platform reconciles charged events onto the run some time after it finished, even more so when the run hit
+ * its charge limit, so keep re-fetching the run until the expected counts show up or the timeout passes. Counts only
+ * grow, so one already past its maximum ends the wait, and so does an unlisted one when strict. Once the platform's
+ * storages become immediately consistent, the first fetch settles this and the loop never runs, so it can stay.
+ */
+const getRunInfo = async (run: RunTestResult, expected: Record<string, Interval> | undefined, strict: boolean) => {
+    let runInfo = await run.getRunInfo();
+    if (!expected) return runInfo;
+    const settled = () =>
+        ppeChecks(expected, runInfo.chargedEventCounts, strict).every(({ pass }) => pass) ||
+        Object.entries(runInfo.chargedEventCounts ?? {}).some(([event, count]) => {
+            const interval = expected[event] ?? (strict ? 0 : undefined);
+            const max = typeof interval === 'number' ? interval : interval?.max;
+            return max !== undefined && count > max;
+        });
+    for (let waited = 0; !settled() && waited < CHARGED_EVENTS_TIMEOUT_MS; waited += CHARGED_EVENTS_POLL_INTERVAL_MS) {
+        await sleep(CHARGED_EVENTS_POLL_INTERVAL_MS);
+        runInfo = await run.fetchRunInfo();
+    }
+    return runInfo;
+};
+
+/**
  * Evaluates every `toFinishWith` expectation against the run, so a failing assertion reports all of them at once.
  */
 export const checkRun = async <PpeEvent extends string>(
@@ -133,7 +160,7 @@ export const checkRun = async <PpeEvent extends string>(
     // The dataset's item count lags the run by 10-20 seconds, so counting the downloaded items is the only way to
     // be in sync. Don't swap it for the count from the dataset info.
     const [runInfo, { items }, log, statistics] = await Promise.all([
-        run.getRunInfo(),
+        getRunInfo(run, options.chargedEventCounts, options.strictChargedEventCounts),
         run.getDataset(),
         run.getLog(),
         statisticsChecks(run, options),

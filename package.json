@@ -1,8 +1,11 @@
 {
-    "name": "apify-test-tools",
+    "name": "@apify/test-tools",
     "version": "1.0.1",
     "type": "module",
     "description": "Tools & lib to test Actors on the Apify platform",
+    "publishConfig": {
+        "access": "public"
+    },
     "repository": {
         "type": "git",
         "url": "https://github.com/apify/apify-test-tools.git"
@@ -33,6 +36,14 @@
         },
         "./package.json": "./package.json"
     },
+    "files": [
+        "dist/",
+        "index.ts",
+        "bin/",
+        "lib/",
+        "docs/",
+        "CHANGELOG.md"
+    ],
     "dependencies": {
         "@apify/consts": "^3.0.1",
         "@slack/web-api": "^8.2.0",
@@ -79,7 +90,7 @@
     "scripts": {
         "start": "npm run dist/bin/main.js",
         "start:dev": "cd local-clone && tsx ../bin/main.ts",
-        "build": "tsc && chmod +x ./dist/bin/main.js",
+        "build": "rm -rf dist && tsc -p tsconfig.build.json && chmod +x ./dist/bin/main.js",
         "bundle": "npm run bundle:cli && npm run bundle:workflow-scripts",
         "bundle:cli": "esbuild bin/main.ts --bundle --minify --platform=node --format=esm --target=node24 --log-level=warning --banner:js=\"import{createRequire as __createRequire}from'node:module';const require=__createRequire(import.meta.url);\" --outfile=.github/cli/apify-test-tools.mjs",
         "bundle:workflow-scripts": "esbuild workflow-scripts-src/run-with-apify-tokens.ts workflow-scripts-src/humanize-duty.ts workflow-scripts-src/failure-signatures.ts --bundle --minify --platform=node --format=esm --target=node24 --log-level=warning --banner:js=\"import{createRequire as __createRequire}from'node:module';const require=__createRequire(import.meta.url);\" --outdir=.github/scripts --out-extension:.js=.mjs",

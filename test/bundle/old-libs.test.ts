@@ -20,12 +20,12 @@ const build = { actorFullName: 'owner/a', buildId: 'b1', buildNumber: '0.99.1' }
 
 const repoDirs: string[] = [];
 
-/** A repository whose installed apify-test-tools reports the given version, and whose vitest is this project's. */
-const repoWithLibVersion = async (version: string) => {
+/** A repository whose installed lib reports the given version, and whose vitest is this project's. */
+const repoWithLibVersion = async (packageName: string, version: string) => {
     const repoDir = await mkdtemp(path.join(os.tmpdir(), 'apify-old-lib-'));
     repoDirs.push(repoDir);
-    await mkdir(path.join(repoDir, 'node_modules/apify-test-tools'), { recursive: true });
-    await writeFile(path.join(repoDir, 'node_modules/apify-test-tools/package.json'), JSON.stringify({ version }));
+    await mkdir(path.join(repoDir, 'node_modules', packageName), { recursive: true });
+    await writeFile(path.join(repoDir, 'node_modules', packageName, 'package.json'), JSON.stringify({ version }));
     await symlink(path.join(projectRoot, 'node_modules/vitest'), path.join(repoDir, 'node_modules/vitest'));
     await mkdir(path.join(repoDir, 'test/platform'), { recursive: true });
     await writeFile(
@@ -55,12 +55,12 @@ afterAll(async () => {
     for (const repoDir of repoDirs) await rm(repoDir, { recursive: true, force: true });
 });
 
-describe('test with an old lib', () => {
+describe.each(['@apify/test-tools', 'apify-test-tools'])('test with %s', (packageName) => {
     it('refuses a lib older than the oldest supported version instead of skipping its tests', async () => {
-        const result = runTest(await repoWithLibVersion('0.11.0'));
+        const result = runTest(await repoWithLibVersion(packageName, '0.11.0'));
         expect(result.status).toBe(1);
         expect(result.stderr).toContain(
-            `apify-test-tools 0.11.0, older than ${OLDEST_SUPPORTED_LIB_VERSION}, the oldest version this CLI supports`,
+            `${packageName} 0.11.0, older than ${OLDEST_SUPPORTED_LIB_VERSION}, the oldest version this CLI supports`,
         );
         expect(result.stdout).toBe('');
     });
@@ -68,7 +68,7 @@ describe('test with an old lib', () => {
     it.each([OLDEST_SUPPORTED_LIB_VERSION, `${OLDEST_SUPPORTED_LIB_VERSION}-beta.3`])(
         'runs the tests with lib %s',
         async (version) => {
-            const result = runTest(await repoWithLibVersion(version));
+            const result = runTest(await repoWithLibVersion(packageName, version));
             expect(result.status, result.stderr).toBe(0);
             expect(JSON.parse(result.stdout)).toMatchObject({ success: true, summary: { total: 1, passed: 1 } });
         },

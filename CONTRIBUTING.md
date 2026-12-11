@@ -42,6 +42,10 @@ npm i
 npm run build
 ```
 
+`tsconfig.json` checks the library, CLI, tests, and workflow helpers without emitting files.
+`npm run build` cleans `dist/` and uses `tsconfig.build.json` to compile only the library and CLI.
+The npm `files` allowlist includes that output, its TypeScript sources for source maps, and consumer docs.
+
 For testing purposes, we use `testing-repo-for-github-actions` repo so that we don't mess with the production repos:
 
 ```sh
@@ -114,12 +118,15 @@ instructions always match the workflow.
 
 ## Versioning and releases
 
+The npm package is `@apify/test-tools`; `publishConfig.access` keeps it public.
+`manual_publish_to_npm.yaml` publishes it with npm trusted publishing (OIDC), so no npm token is involved.
+
 The workflows and the npm package live in one repo but ship on their own schedules:
 
-| What                                         | Consumers get it through                   | Ships when              |
-| -------------------------------------------- | ------------------------------------------ | ----------------------- |
-| the workflows and the CLI they call          | the `@workflows-v1` tag in `uses:`         | every master push       |
-| the lib (`testActor`, `describe`, matchers…) | `apify-test-tools` in their `package.json` | a stable release on npm |
+| What                                         | Consumers get it through                    | Ships when              |
+| -------------------------------------------- | ------------------------------------------- | ----------------------- |
+| the workflows and the CLI they call          | the `@workflows-v1` tag in `uses:`          | every master push       |
+| the lib (`testActor`, `describe`, matchers…) | `@apify/test-tools` in their `package.json` | a stable release on npm |
 
 The CLI is bundled with its dependencies into `.github/cli/apify-test-tools.mjs` (`npm run bundle`, run by the
 pre-commit hook and checked in CI), and the setup action runs it from there. Nothing is installed for it, so a tag is
@@ -129,7 +136,7 @@ that commit. The consumer's own `node_modules` is left alone, so their tests kee
 - **Workflow or CLI change** — merge it. `workflows-v1` moves once checks and tests pass, and it goes live. No
   release needed, even when a workflow starts using a new CLI feature: both are in the same commit.
 - **Lib change** — merge it, then cut a release when you want it out. Consumers pick it up when they update
-  `apify-test-tools`.
+  `@apify/test-tools`.
 
 The CLI and the lib in one job can be different versions, so the formats between them are a contract: the
 `ACTOR_BUILDS` JSON that `build` writes and the lib reads, and the vitest JSON report (with the run each test started on its `meta`) that `test` reads. Add

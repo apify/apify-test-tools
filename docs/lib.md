@@ -1,7 +1,7 @@
 # Vitest library API
 
 ```ts
-import { describe, testActor, testServerInterfaceActor, RunTestResult, ExpectStatic } from 'apify-test-tools';
+import { describe, testActor, testServerInterfaceActor, RunTestResult, ExpectStatic } from '@apify/test-tools';
 ```
 
 Requires `vitest` 5 or later as a peer dependency.
@@ -56,7 +56,7 @@ check. Use `expect.hard(...)` for an assertion that must stop the test, e.g. bef
 empty.
 
 ```ts
-import { describe, testActor } from 'apify-test-tools';
+import { describe, testActor } from '@apify/test-tools';
 
 describe('my-actor', () => {
     testActor('john.doe/my-actor', 'first test', async ({ expect, run }) => {
@@ -162,7 +162,7 @@ the Actor's `testTokenEnvVar` at a full-permission token of such an account, e.g
 `buildTokenEnvVar`, or its tests fail on a PR. See [Token permissions](../README.md#token-permissions).
 
 ```ts
-import { describe, testServerInterfaceActor } from 'apify-test-tools';
+import { describe, testServerInterfaceActor } from '@apify/test-tools';
 
 describe('server interface tests', () => {
     testServerInterfaceActor('john.doe/my-actor', 'search request', async ({ expect, fetchServer }) => {
@@ -307,7 +307,7 @@ Put shared checks in your own functions, e.g. in `test/platform/utils.ts`, and p
 `ExpectStatic` so the custom matchers type-check:
 
 ```ts
-import { ExpectStatic } from 'apify-test-tools';
+import { ExpectStatic } from '@apify/test-tools';
 
 export const validateItem = (expect: ExpectStatic, item: any) => {
     expect(item.title, 'Item title').toBeString();
@@ -323,7 +323,7 @@ Run every command from the root of the Actor repository.
 [`test`](cli.md#running-tests-test), which tests each on its default build:
 
 ```bash
-npx apify-test-tools get-actor-configs --actors john.doe/my-actor | APIFY_TOKEN_JOHN_DOE=<token> npx apify-test-tools test
+npx @apify/test-tools get-actor-configs --actors john.doe/my-actor | APIFY_TOKEN_JOHN_DOE=<token> npx @apify/test-tools test
 ```
 
 This also runs tests that reuse an existing run with [`runId`](#testing-an-existing-run), as long as their Actor is
@@ -335,9 +335,9 @@ listed.
 against the same builds.
 
 ```bash
-APIFY_TOKEN_JOHN_DOE=<token> npx apify-test-tools build-from-local --actors john.doe/my-actor > builds.json
+APIFY_TOKEN_JOHN_DOE=<token> npx @apify/test-tools build-from-local --actors john.doe/my-actor > builds.json
 
-APIFY_TOKEN_JOHN_DOE=<token> npx apify-test-tools test < builds.json
+APIFY_TOKEN_JOHN_DOE=<token> npx @apify/test-tools test < builds.json
 ```
 
 To run only some test files, pass `--test-files-glob` to `test`. `test` rejects any other flag, so to filter tests by
@@ -362,14 +362,14 @@ from files in the repository, pinned to the library build under test.
 export default defineConfig({ test: { globalSetup: ['./test/e2e/global-setup.ts'] } });
 
 // test/e2e/global-setup.ts
-import { pack } from 'apify-test-tools/ad-hoc';
+import { pack } from '@apify/test-tools/ad-hoc';
 export default async function setup(project: TestProject) {
     project.provide('packs', await pack(process.cwd(), '/tmp/packs')); // `{ recursive: true }` for a workspace
 }
 
 // test/e2e/hello-world.test.ts
-import { defineActor, testActor } from 'apify-test-tools';
-import { ActorSource, inlineMain } from 'apify-test-tools/ad-hoc';
+import { defineActor, testActor } from '@apify/test-tools';
+import { ActorSource, inlineMain } from '@apify/test-tools/ad-hoc';
 
 // The Actor's code: a real function of the test file, type-checked and linted like the rest. It's shipped by
 // reading it from disk, so it must be self-contained: `await import()` for dependencies, no outer-scope references.
@@ -424,6 +424,6 @@ first build: two suites creating it at the same moment collide, and one of them 
 The Dockerfile must copy `packages/` before installing: `COPY package*.json ./`, `COPY packages ./packages`, then
 `npm install`. With pnpm, install without `--frozen-lockfile`: the overrides change the lockfile.
 
-`pack`, `ActorSource` and `inlineMain` come from `apify-test-tools/ad-hoc`, which doesn't import vitest and so can
+`pack`, `ActorSource` and `inlineMain` come from `@apify/test-tools/ad-hoc`, which doesn't import vitest and so can
 be used in `globalSetup`. `ActorSource` is also what `build-from-local` collects an Actor's files with, so both
 routes zip, upload and build the same way.

@@ -1,4 +1,4 @@
-// The public `apify-test-tools/ad-hoc` entry point. Nothing here may import vitest: `pack` runs in `globalSetup`.
+// The public `@apify/test-tools/ad-hoc` entry point. Nothing here may import vitest: `pack` runs in `globalSetup`.
 export {
     ActorSource,
     pack,

@@ -1,5 +1,5 @@
 import type { ActorRun, ApifyClient } from 'apify-client';
-import { describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { checkRun } from '../../lib/run-checks.js';
 import { RunTestResult } from '../../lib/run-test-result.js';
@@ -31,8 +31,10 @@ const fakeRun = ({
     }));
     const client = { keyValueStore: () => ({ getRecord, listKeys }) } as unknown as ApifyClient;
     const run = new RunTestResult(client, { id: 'run', status, defaultKeyValueStoreId: 'kvs' } as ActorRun);
+    const getRunInfo = async () => ({ stats: { durationMillis }, chargedEventCounts });
     return Object.assign(run, {
-        getRunInfo: async () => ({ stats: { durationMillis }, chargedEventCounts }),
+        getRunInfo,
+        fetchRunInfo: getRunInfo,
         getDataset: async () => ({ items: new Array(10) }),
         getLog: async () => log,
         getRecord,
@@ -209,6 +211,19 @@ describe('checkRun()', () => {
     describe('chargedEventCounts', () => {
         const run = fakeRun({ chargedEventCounts: { start: 1, item: 7 } });
 
+        beforeEach(() => {
+            vi.useFakeTimers();
+        });
+
+        afterEach(() => {
+            vi.useRealTimers();
+        });
+
+        const settled = async <T>(result: Promise<T>): Promise<T> => {
+            await vi.runAllTimersAsync();
+            return result;
+        };
+
         it('passes matching counts and intervals', async () => {
             const options = { datasetItemCount: 10, chargedEventCounts: { start: 1, item: { min: 5 } } };
             expect(await failures(run, options)).toEqual([]);
@@ -221,7 +236,74 @@ describe('checkRun()', () => {
 
         it('counts an event that was never charged as 0', async () => {
             const options = { datasetItemCount: 10, chargedEventCounts: { premium: 0, extra: { min: 1 } } };
-            expect(await failures(run, options)).toEqual(['chargedEventCounts.extra']);
+            expect(await settled(failures(run, options))).toEqual(['chargedEventCounts.extra']);
+        });
+
+        describe('waiting for the counts to reach the run', () => {
+            const options = { datasetItemCount: 10, chargedEventCounts: { start: 1, item: { min: 5 } } };
+            const laggingRun = (...fetched: object[]) => {
+                const fetchRunInfo = vi.fn(async () => ({
+                    stats: { durationMillis: 5_000 },
+                    chargedEventCounts: fetched.shift(),
+                }));
+                return Object.assign(fakeRun(), { getRunInfo: fetchRunInfo, fetchRunInfo });
+            };
+
+            it('re-fetches the run until the expected counts show up', async () => {
+                const lagging = laggingRun({}, { start: 1 }, { start: 1, item: 7 }, { start: 1, item: 99 });
+                expect(await settled(failures(lagging, options))).toEqual([]);
+                expect(lagging.fetchRunInfo).toHaveBeenCalledTimes(3);
+            });
+
+            it('gives up after a minute and reports the last counts', async () => {
+                const lagging = laggingRun();
+                const result = checks(lagging, options);
+                await vi.advanceTimersByTimeAsync(59_999);
+                expect(lagging.fetchRunInfo).toHaveBeenCalledTimes(12);
+                await vi.advanceTimersByTimeAsync(1);
+                expect(lagging.fetchRunInfo).toHaveBeenCalledTimes(13);
+                expect(await result).toEqual([
+                    { name: 'chargedEventCounts.start', pass: false, actual: '0', expected: '1' },
+                    { name: 'chargedEventCounts.item', pass: false, actual: '0', expected: '<5,>' },
+                ]);
+            });
+
+            it('stops waiting once a count is past its maximum', async () => {
+                const lagging = laggingRun({ start: 2 }, { start: 1, item: 7 });
+                const result = await settled(failures(lagging, options));
+                expect(result).toEqual(['chargedEventCounts.start', 'chargedEventCounts.item']);
+                expect(lagging.fetchRunInfo).toHaveBeenCalledTimes(1);
+            });
+
+            it('stops waiting once an unlisted event is charged in strict mode', async () => {
+                const lagging = laggingRun({ extra: 1 }, { start: 1, item: 7 });
+                const strict = { ...options, strictChargedEventCounts: true };
+                expect(await settled(failures(lagging, strict))).toEqual([
+                    'chargedEventCounts.start',
+                    'chargedEventCounts.item',
+                    'chargedEventCounts.extra',
+                ]);
+                expect(lagging.fetchRunInfo).toHaveBeenCalledTimes(1);
+            });
+
+            it('keeps waiting when an unlisted event is charged otherwise', async () => {
+                const lagging = laggingRun({ extra: 1 }, { start: 1, item: 7, extra: 1 });
+                expect(await settled(failures(lagging, options))).toEqual([]);
+                expect(lagging.fetchRunInfo).toHaveBeenCalledTimes(2);
+            });
+
+            it('does not wait for expectations that no charge satisfies', async () => {
+                const lagging = laggingRun();
+                const uncharged = { datasetItemCount: 10, chargedEventCounts: { premium: 0, extra: { min: 0 } } };
+                expect(await failures(lagging, uncharged)).toEqual([]);
+                expect(lagging.fetchRunInfo).toHaveBeenCalledTimes(1);
+            });
+
+            it('fetches the run once without chargedEventCounts expectations', async () => {
+                const lagging = laggingRun();
+                expect(await failures(lagging, { datasetItemCount: 10 })).toEqual([]);
+                expect(lagging.fetchRunInfo).toHaveBeenCalledTimes(1);
+            });
         });
 
         it('fails any charged event not listed in strict mode', async () => {

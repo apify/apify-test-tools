@@ -470,12 +470,12 @@ dependency tree can't read them. The `unitTest` job needs `NPM_TOKEN` only.
 
 The workflows and the Vitest library ship separately:
 
-| What                                             | You get it through                        | Updates when                     |
-| ------------------------------------------------ | ----------------------------------------- | -------------------------------- |
-| the workflows and the CLI they run               | the `@workflows-v1` tag in `uses:`        | every change merged to this repo |
-| the library (`testActor`, `describe`, matchers…) | `apify-test-tools` in your `package.json` | you update the package           |
+| What                                             | You get it through                         | Updates when                     |
+| ------------------------------------------------ | ------------------------------------------ | -------------------------------- |
+| the workflows and the CLI they run               | the `@workflows-v1` tag in `uses:`         | every change merged to this repo |
+| the library (`testActor`, `describe`, matchers…) | `@apify/test-tools` in your `package.json` | you update the package           |
 
-The workflows bring their own copy of the CLI, so they don't use or change the `apify-test-tools` version in your
+The workflows bring their own copy of the CLI, so they don't use or change the `@apify/test-tools` version in your
 `node_modules`, and your tests keep the library version you locked.
 
 Whatever ref you call a workflow at, it runs the setup action and the CLI from that same commit. Pinning a commit SHA or
@@ -485,4 +485,4 @@ a branch of this repo gets you that commit's workflows as a whole.
 Changes that would break callers go to a new tag (`@workflows-v2`), and `@workflows-v1` keeps working, so you can
 migrate when it suits you.
 
-`@workflows-v1` needs `apify-test-tools` 1.0.0 or newer in your `package.json`. The test step fails on an older one.
+`@workflows-v1` needs `@apify/test-tools` 1.0.0 or newer in your `package.json`. The test step fails on an older one.

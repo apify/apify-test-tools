@@ -1,7 +1,7 @@
 # Vitest library API
 
 ```ts
-import { describe, testActor, testServerInterfaceActor, RunTestResult, ExpectStatic } from 'apify-test-tools';
+import { describe, testActor, testServerInterfaceActor, RunTestResult, ExpectStatic } from '@apify/test-tools';
 ```
 
 Requires `vitest` 5 or later as a peer dependency.
@@ -56,7 +56,7 @@ check. Use `expect.hard(...)` for an assertion that must stop the test, e.g. bef
 empty.
 
 ```ts
-import { describe, testActor } from 'apify-test-tools';
+import { describe, testActor } from '@apify/test-tools';
 
 describe('my-actor', () => {
     testActor('john.doe/my-actor', 'first test', async ({ expect, run }) => {
@@ -162,7 +162,7 @@ the Actor's `testTokenEnvVar` at a full-permission token of such an account, e.g
 `buildTokenEnvVar`, or its tests fail on a PR. See [Token permissions](../README.md#token-permissions).
 
 ```ts
-import { describe, testServerInterfaceActor } from 'apify-test-tools';
+import { describe, testServerInterfaceActor } from '@apify/test-tools';
 
 describe('server interface tests', () => {
     testServerInterfaceActor('john.doe/my-actor', 'search request', async ({ expect, fetchServer }) => {
@@ -307,7 +307,7 @@ Put shared checks in your own functions, e.g. in `test/platform/utils.ts`, and p
 `ExpectStatic` so the custom matchers type-check:
 
 ```ts
-import { ExpectStatic } from 'apify-test-tools';
+import { ExpectStatic } from '@apify/test-tools';
 
 export const validateItem = (expect: ExpectStatic, item: any) => {
     expect(item.title, 'Item title').toBeString();
@@ -323,7 +323,7 @@ Run every command from the root of the Actor repository.
 [`test`](cli.md#running-tests-test), which tests each on its default build:
 
 ```bash
-npx apify-test-tools get-actor-configs --actors john.doe/my-actor | APIFY_TOKEN_JOHN_DOE=<token> npx apify-test-tools test
+npx @apify/test-tools get-actor-configs --actors john.doe/my-actor | APIFY_TOKEN_JOHN_DOE=<token> npx @apify/test-tools test
 ```
 
 This also runs tests that reuse an existing run with [`runId`](#testing-an-existing-run), as long as their Actor is
@@ -335,9 +335,9 @@ listed.
 against the same builds.
 
 ```bash
-APIFY_TOKEN_JOHN_DOE=<token> npx apify-test-tools build-from-local --actors john.doe/my-actor > builds.json
+APIFY_TOKEN_JOHN_DOE=<token> npx @apify/test-tools build-from-local --actors john.doe/my-actor > builds.json
 
-APIFY_TOKEN_JOHN_DOE=<token> npx apify-test-tools test < builds.json
+APIFY_TOKEN_JOHN_DOE=<token> npx @apify/test-tools test < builds.json
 ```
 
 To run only some test files, pass `--test-files-glob` to `test`. `test` rejects any other flag, so to filter tests by

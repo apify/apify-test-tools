@@ -15,9 +15,9 @@ Build, test, and release Apify Actors from a Git repository or local source code
    so you can build your own pipeline on it in any CI:
 
     ```bash
-    npx apify-test-tools get-affected-actors --base origin/master \
+    npx @apify/test-tools get-affected-actors --base origin/master \
       | jq '{ actors: (.functionallyChangedActors + .testChangedActors) }' \
-      | npx apify-test-tools build --version-number 0.99
+      | npx @apify/test-tools build --version-number 0.99
     ```
 
 3. **Ready-made GitHub Actions workflows** built on the CLI and the library, so a GitHub repo needs only a few lines
@@ -64,7 +64,7 @@ This README covers what you need to get a repo running. The full reference lives
 
 Your Actors can be written in any programming language, e.g. Python: anything the platform builds from a Dockerfile
 works. Only the tests and this tooling run on Node.js, so a repo needs a `package.json` at the root with
-`apify-test-tools` and `vitest` in its `devDependencies`, and tests written in TypeScript or JavaScript. The
+`@apify/test-tools` and `vitest` in its `devDependencies`, and tests written in TypeScript or JavaScript. The
 [PR workflow](docs/workflows.md#public_pr-build-testyaml) also runs the `lint` and `test` scripts as static checks, so
 define them, e.g. with your language's own linter and unit tests. It runs a `build-check` script too if you define
 one, and `tsc --noEmit` otherwise.
@@ -72,7 +72,7 @@ one, and `tsc --noEmit` otherwise.
 ### 1. Install the package
 
 ```bash
-npm i -D apify-test-tools
+npm i -D @apify/test-tools
 ```
 
 - Requires Node.js 22.12+, 24, or 26+, and Vitest 5 or later
@@ -376,13 +376,13 @@ without listing the tokens.
 
 ## Writing tests
 
-Platform tests use `describe` and `testActor` from `apify-test-tools` instead of the ones from `vitest`. `testActor`
+Platform tests use `describe` and `testActor` from `@apify/test-tools` instead of the ones from `vitest`. `testActor`
 registers a test that runs only when [`test`](docs/cli.md#running-tests-test) passes its Actor: on a PR, with the build
 made for it, and otherwise on its default build. Your regular unit test run stays unaffected. The callback gets an
 extended `expect` and a `run` function that starts the Actor.
 
 ```ts
-import { describe, testActor } from 'apify-test-tools';
+import { describe, testActor } from '@apify/test-tools';
 
 describe('web-scraper', () => {
     testActor('myteam/web-scraper', 'scrapes the start URL', async ({ expect, run }) => {
@@ -403,7 +403,7 @@ one that doesn't use Crawlee, must pass `failedRequests: null`**, or `toFinishWi
 To run them locally against the Actors' current default builds, with each Actor's `testTokenEnvVar` set:
 
 ```bash
-npx apify-test-tools get-actor-configs | APIFY_TOKEN_MYTEAM=<token> npx apify-test-tools test
+npx @apify/test-tools get-actor-configs | APIFY_TOKEN_MYTEAM=<token> npx @apify/test-tools test
 ```
 
 The [Vitest library API](docs/lib.md) covers everything `toFinishWith` checks, the other matchers, server interfaces,

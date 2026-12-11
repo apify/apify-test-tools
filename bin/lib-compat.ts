@@ -33,25 +33,33 @@ export const findPackageDir = (cwd: string, name: string): string | undefined =>
 export const readPackageJson = async (packageDir: string) =>
     JSON.parse(await fs.readFile(path.join(packageDir, 'package.json'), 'utf8'));
 
+/** The current and legacy package names, both of which repositories may still use. */
+const LIB_PACKAGE_NAMES = ['@apify/test-tools', 'apify-test-tools'];
+
 /**
- * The version of the lib the repository installed, found the way Node would resolve `apify-test-tools` from `cwd`.
- * Undefined when it isn't installed, e.g. when the tests import it by path.
+ * Finds the installed lib under each package name, the way Node would resolve it from `cwd`.
+ * Empty when it isn't installed, e.g. when the tests import it by path.
  */
-export const findInstalledLibVersion = async (cwd: string): Promise<string | undefined> => {
-    const packageDir = findPackageDir(cwd, 'apify-test-tools');
-    return packageDir ? (await readPackageJson(packageDir)).version : undefined;
+export const findInstalledLibs = async (cwd: string): Promise<{ name: string; version: string }[]> => {
+    const libs = [];
+    for (const name of LIB_PACKAGE_NAMES) {
+        const packageDir = findPackageDir(cwd, name);
+        if (packageDir) libs.push({ name, version: (await readPackageJson(packageDir)).version });
+    }
+    return libs;
 };
 
 /**
- * Throws when the repository installed a lib older than `OLDEST_SUPPORTED_LIB_VERSION`. A lib that isn't installed,
- * e.g. one the tests import by path, passes.
+ * Throws when the repository installed a lib older than `OLDEST_SUPPORTED_LIB_VERSION`, under either name.
+ * A lib that isn't installed, e.g. one the tests import by path, passes.
  */
 export const assertSupportedLib = async (cwd: string): Promise<void> => {
-    const version = await findInstalledLibVersion(cwd);
-    if (version && isOlderVersion(version, OLDEST_SUPPORTED_LIB_VERSION)) {
-        throw new Error(
-            `The repository uses apify-test-tools ${version}, older than ${OLDEST_SUPPORTED_LIB_VERSION}, the oldest ` +
-                'version this CLI supports. Update apify-test-tools in package.json.',
-        );
+    for (const { name, version } of await findInstalledLibs(cwd)) {
+        if (version && isOlderVersion(version, OLDEST_SUPPORTED_LIB_VERSION)) {
+            throw new Error(
+                `The repository uses ${name} ${version}, older than ${OLDEST_SUPPORTED_LIB_VERSION}, the oldest ` +
+                    'version this CLI supports. Update to @apify/test-tools in package.json.',
+            );
+        }
     }
 };

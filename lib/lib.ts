@@ -5,16 +5,26 @@ import { afterAll, describe as vitestDescribe, ExpectStatic, test as vitestTest 
 
 import { RUN_GENERAL_ACCESS } from '@apify/consts';
 
-import { buildActor, type DefinedActor, pruneBuilds, runOptionsOf, tokenOf } from './ad-hoc-actor.js';
+import {
+    buildActor,
+    buildActorForLocalRuns,
+    type DefinedActor,
+    pruneBuilds,
+    removeLocalRuns,
+    runActorLocally,
+    runOptionsOf,
+    tokenOf,
+} from './ad-hoc-actor.js';
 import {
     ACTOR_FULL_NAME_REGEX,
     DATASET_SYNC_DELAY_MS,
     DEFAULT_TEST_ACTOR_TIMEOUT_SECS,
     DEFAULT_TEST_RUN_DURATION_MS,
+    LOCAL_RUNS_ON_ENV_VAR,
 } from './consts.js';
 import { extendExpect } from './extend-expect.js';
-import { RunTestResult } from './run-test-result.js';
-import type { ActorBuild, ActorTestOptions, RunOptions } from './types.js';
+import { type RunOutcome, RunTestResult } from './run-test-result.js';
+import type { ActorBuild, ActorTestOptions, RunOptions, Runtime } from './types.js';
 import { getActorPrefilledInput, sleep } from './utils.js';
 
 const ACTOR_BUILDS = 'ACTOR_BUILDS';
@@ -104,7 +114,23 @@ const defineActorTest = (
     });
 };
 
-const prunedAfterFile = new Set<string>();
+const cleanedAfterFile = new Set<string>();
+
+const LOCAL_LOG_TAIL_LINES = 40;
+
+/** `run` of an Actor given by ID. */
+export type StartRun<T> = ReturnType<typeof createStartRunFn<T>>;
+
+/**
+ * `run` of an ad-hoc Actor. With `runtime: 'local'` the Actor runs as it would on somebody's machine; whether that
+ * happens on this machine or on the platform is decided by `APIFY_LOCAL_RUNS_ON`, so the result is only promised to
+ * be what `toFinishWith` and the other matchers need. On this machine, nothing is built on the platform and `input`
+ * and `options.timeout` are all that's taken from the options.
+ */
+export interface StartAdHocRun<T> {
+    (options?: RunOptions<T> & { runtime?: 'platform' }): Promise<RunTestResult>;
+    (options: RunOptions<T> & { runtime: Runtime }): Promise<RunOutcome>;
+}
 
 /**
  * `fn` gets `run`, which starts the Actor, and `apifyClient`, the client with the token the Actor's tests run with,
@@ -114,41 +140,87 @@ const prunedAfterFile = new Set<string>();
  * Such an ad-hoc Actor always runs: it is built from its source on the first `run`, and its builds older than
  * three days are deleted after the file's tests.
  */
-export const testActor = <T>(
+export function testActor<T>(
+    actor: DefinedActor,
+    testName: string,
+    fn: TestFunction<{ run: StartAdHocRun<T>; apifyClient: ApifyClient }>,
+    testOptions?: ActorTestOptions,
+): void;
+export function testActor<T>(
+    actor: string,
+    testName: string,
+    fn: TestFunction<{ run: StartRun<T>; apifyClient: ApifyClient }>,
+    testOptions?: ActorTestOptions,
+): void;
+export function testActor<T>(
     actor: string | DefinedActor,
     testName: string,
-    fn: TestFunction<{ run: ReturnType<typeof createStartRunFn<T>>; apifyClient: ApifyClient }>,
+    fn:
+        | TestFunction<{ run: StartRun<T>; apifyClient: ApifyClient }>
+        | TestFunction<{ run: StartAdHocRun<T>; apifyClient: ApifyClient }>,
     testOptions?: ActorTestOptions,
-) => {
+): void {
     if (typeof actor === 'string') {
         defineActorTest(actor, testName, testOptions, async (context) => {
             const apifyClient = getApifyClient(actor);
             const build = config.get(actor);
             const run = createStartRunFn<T>(apifyClient, context, async () => ({ actorId: actor, build }));
-            await fn({ ...context, apifyClient, run });
+            await (fn as TestFunction<{ run: StartRun<T>; apifyClient: ApifyClient }>)({
+                ...context,
+                apifyClient,
+                run,
+            });
         });
         return;
     }
 
-    if (!prunedAfterFile.has(actor.name)) {
-        prunedAfterFile.add(actor.name);
+    if (!cleanedAfterFile.has(actor.name)) {
+        cleanedAfterFile.add(actor.name);
         // Listing and deleting builds takes longer than vitest's default hook timeout.
-        afterAll(async () => pruneBuilds(actor), 5 * 60_000);
+        afterAll(async () => {
+            await pruneBuilds(actor);
+            await removeLocalRuns(actor);
+        }, 5 * 60_000);
     }
     vitestTest(`${actor.name}: ${testName}`, { ...DEFAULT_TEST_OPTIONS, ...testOptions }, async (context) => {
         const apifyClient = clientWithToken(tokenOf(actor));
-        const run = createStartRunFn<T>(
+        const platformRun = (build: (actor: DefinedActor) => Promise<ActorBuild & { actorRawId: string }>) =>
+            createStartRunFn<T>(
+                apifyClient,
+                context,
+                async () => {
+                    const actorBuild = await build(actor);
+                    return { actorId: actorBuild.actorRawId, build: actorBuild, options: runOptionsOf(actor) };
+                },
+                actor.syncDelayMs,
+            );
+        const runOnPlatform = platformRun(buildActor);
+        const runLocalOnPlatform = platformRun(buildActorForLocalRuns);
+        const runLocal = async ({ input, options }: RunOptions<T>) => {
+            const result = await runActorLocally(actor, { input, timeoutSecs: options?.timeout });
+            // There is no run in the Console to look at, so a run that went wrong brings its log along
+            if (result.status !== 'SUCCEEDED') {
+                const logTail = (await result.getLog()).split('\n').slice(-LOCAL_LOG_TAIL_LINES).join('\n');
+                await context.annotate(`${context.task.name} - local run ${result.status}\n${logTail}`, 'local_run');
+            }
+            return result;
+        };
+        const run = (async ({ runtime = 'platform', ...options }: RunOptions<T> & { runtime?: Runtime } = {}) => {
+            if (runtime === 'platform') return runOnPlatform(options);
+            const localRunsOn = process.env[LOCAL_RUNS_ON_ENV_VAR] ?? 'machine';
+            if (localRunsOn !== 'machine' && localRunsOn !== 'platform') {
+                throw new Error(`${LOCAL_RUNS_ON_ENV_VAR} must be "machine" or "platform", got "${localRunsOn}"`);
+            }
+            return localRunsOn === 'machine' ? runLocal(options) : runLocalOnPlatform(options);
+        }) as StartAdHocRun<T>;
+        await (fn as TestFunction<{ run: StartAdHocRun<T>; apifyClient: ApifyClient }>)({
+            ...context,
+            expect: extendExpect(context.expect),
             apifyClient,
-            context,
-            async () => {
-                const build = await buildActor(actor);
-                return { actorId: build.actorRawId, build, options: runOptionsOf(actor) };
-            },
-            actor.syncDelayMs,
-        );
-        await fn({ ...context, expect: extendExpect(context.expect), apifyClient, run });
+            run,
+        });
     });
-};
+}
 
 /**
  * Tests an Actor's server interface directly. A build listed in `ACTOR_BUILDS` is targeted with the X-Actor-Build
@@ -177,10 +249,7 @@ export const testServerInterfaceActor = (
     });
 };
 
-export const testTestActor = <T>(
-    testName: string,
-    fn: TestFunction<{ run: ReturnType<typeof createStartRunFn<T>> }>,
-) => {
+export const testTestActor = <T>(testName: string, fn: TestFunction<{ run: StartRun<T> }>) => {
     vitestTest(testName, async (context) => {
         const { expect, ...rest } = context;
         await fn({

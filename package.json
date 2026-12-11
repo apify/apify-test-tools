@@ -46,6 +46,7 @@
     ],
     "dependencies": {
         "@apify/consts": "^3.0.1",
+        "@crawlee/fs-storage-native": "^0.2.2",
         "@slack/web-api": "^8.2.0",
         "adm-zip": "^0.6.1",
         "apify-client": "^2.25.0",
@@ -102,7 +103,7 @@
         "test": "vitest run --exclude 'test/e2e/**'",
         "test:e2e": "vitest run test/e2e",
         "check-unused": "npx knip",
-        "prepare": "husky .husky || true"
+        "prepare": "(husky .husky || true) && npm run build"
     },
     "lint-staged": {
         "*.js": "eslint",

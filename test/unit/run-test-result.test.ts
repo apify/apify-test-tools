@@ -27,6 +27,17 @@ describe('RunTestResult', () => {
         expect(await result.getLog()).toBe('log');
     });
 
+    it('returns a record decoded by the client, and nothing for a missing key', async () => {
+        const getRecord = vi.fn(async (key: string) =>
+            key === 'OUTPUT' ? { key, value: { a: 1 }, contentType: 'application/json' } : undefined,
+        );
+        const client = { keyValueStore: () => ({ getRecord }) } as unknown as ApifyClient;
+        const result = new RunTestResult(client, run);
+
+        expect(await result.getRecord('OUTPUT')).toStrictEqual({ value: { a: 1 }, contentType: 'application/json' });
+        expect(await result.getRecord('MISSING')).toBeUndefined();
+    });
+
     it('pages through the dataset instead of listing it in one response', async () => {
         const total = 25_000;
         const listItems = vi.fn(async ({ offset, limit }: { offset: number; limit: number }) => ({

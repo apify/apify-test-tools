@@ -7,7 +7,12 @@ All notable changes to this project will be documented in this file.
 
 ### 🚀 Features
 
-- **pagerDuty:** Incident raising&#x2F;resolution off of e2e ([#275](https://github.com/apify/apify-test-tools/pull/275)) ([41a3e38](https://github.com/apify/apify-test-tools/commit/41a3e389eeff524c48738ff11580933f1b6a8636)) by [@JuanGalilea](https://github.com/JuanGalilea)
+- **pagerDuty:** Incident raising&#x2F;resolution off of e2e (#275) ([4973570](https://github.com/apify/apify-test-tools/commit/497357009e2d065237f2c4561e0723ea994003ff)) by [@JuanGalilea](https://github.com/JuanGalilea)
+- **lib:** Share test runs with anyone who has their link (#278) ([fe9efc3](https://github.com/apify/apify-test-tools/commit/fe9efc3db7a8c13846889d0d1065e440cdbcf5cb)) by [@metalwarrior665](https://github.com/metalwarrior665)
+
+### 🐛 Bug Fixes
+
+- **workflows:** Load the review prompt through a $&#x2F; action ([e4acf09](https://github.com/apify/apify-test-tools/commit/e4acf094cd549f31368f2ad8606084927efe920c)) by [@artogahr](https://github.com/artogahr)
 
 
 <!-- git-cliff-unreleased-end -->

@@ -5,8 +5,14 @@ import { describe, expect, inject, it } from 'vitest';
 
 const cliPath = inject('cliPath');
 
+// yargs words its messages in the system's language, and the assertions below quote the English ones
 const run = (command: string[], input: string, env: NodeJS.ProcessEnv = process.env) =>
-    spawnSync(cliPath, command, { encoding: 'utf8', input, stdio: ['pipe', 'pipe', 'pipe'], env });
+    spawnSync(cliPath, command, {
+        encoding: 'utf8',
+        input,
+        stdio: ['pipe', 'pipe', 'pipe'],
+        env: { ...env, LC_ALL: 'C' },
+    });
 const runBuild = (input: string, args: string[] = ['--version-number', '0.99']) => run(['build', ...args], input);
 
 describe('build and notify CLI', () => {

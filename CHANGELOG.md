@@ -13,6 +13,7 @@ All notable changes to this project will be documented in this file.
 ### 🐛 Bug Fixes
 
 - **workflows:** Load the review prompt through a $&#x2F; action ([e4acf09](https://github.com/apify/apify-test-tools/commit/e4acf094cd549f31368f2ad8606084927efe920c)) by [@artogahr](https://github.com/artogahr)
+- Wait for `chargedEventCounts` in `toFinishWith` ([#34](https://github.com/apify/apify-test-tools/pull/34)) ([39df6d5](https://github.com/apify/apify-test-tools/commit/39df6d539f25c54e5d73354c522e39627dbfdbcf)) by [@metalwarrior665](https://github.com/metalwarrior665)
 
 
 <!-- git-cliff-unreleased-end -->

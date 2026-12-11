@@ -25,10 +25,14 @@ const once = <T>(fn: () => Promise<T>): (() => Promise<T>) => {
     };
 };
 
+type RunInfo = { stats: { durationMillis: number }; chargedEventCounts?: Record<string, number> };
+
 /** What `toFinishWith` and the other matchers need from a finished run, wherever it ran. */
 export interface RunOutcome {
     readonly status: string;
-    getRunInfo(): Promise<{ stats: { durationMillis: number }; chargedEventCounts?: Record<string, number> }>;
+    getRunInfo(): Promise<RunInfo>;
+    /** `getRunInfo` without reusing an earlier answer, for what the platform fills in after the run finished. */
+    fetchRunInfo(): Promise<RunInfo>;
     getDataset<T>(): Promise<Dataset<T>>;
     /** See `RunTestResult.getStatistics`. */
     getStatistics(keys?: string | string[]): Promise<CrawlerStatistics | undefined>;
@@ -148,10 +152,13 @@ export class RunTestResult implements RunOutcome {
 
     getInput = async <T>(): Promise<T> => (await this.inputRecord()) as T;
 
-    /** Fetches the run again, so unlike `id` and `status` it also reflects what changed after the run finished. */
-    getRunInfo = once(async (): Promise<ActorRun> => {
+    /** Like `getRunInfo`, but fetches the run on every call instead of sharing the first response. */
+    fetchRunInfo = async (): Promise<ActorRun> => {
         return (await this.apifyClient.run(this.run.id).get())!;
-    });
+    };
+
+    /** Fetches the run again, so unlike `id` and `status` it also reflects what changed after the run finished. */
+    getRunInfo = once(this.fetchRunInfo);
 
     get id(): string {
         return this.run.id;

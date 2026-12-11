@@ -137,6 +137,9 @@ export class LocalRunResult implements RunOutcome {
 
     getRunInfo = async () => ({ stats: { durationMillis: this.durationMillis } });
 
+    /** Nothing about a local run changes after it finished. */
+    fetchRunInfo = this.getRunInfo;
+
     getLog = async () => this.log;
 
     /** Every item of the default dataset. */

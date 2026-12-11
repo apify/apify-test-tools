@@ -4,7 +4,7 @@ The package includes the `apify-test-tools` binary. The [reusable workflows](wor
 Actors, build them, test them, and report the results. You can run it locally the same way:
 
 ```bash
-npx apify-test-tools <command> [flags]
+npx @apify/test-tools <command> [flags]
 ```
 
 Run every command from the root of the Actor repository, where it reads `apify-test-tools.config.json`. Results go to
@@ -100,10 +100,10 @@ ends at the checked-out `HEAD`, so check out the branch you want to inspect firs
 
 ```bash
 # A PR: the branch's own changes, narrowed to the Actors that changed since its last validated commit
-npx apify-test-tools get-affected-actors --base origin/master --since <sha>
+npx @apify/test-tools get-affected-actors --base origin/master --since <sha>
 
 # A release: everything after the last released commit
-npx apify-test-tools get-affected-actors --since <sha>
+npx @apify/test-tools get-affected-actors --since <sha>
 ```
 
 | Flag              | Default | Meaning                                                                                                                                    |
@@ -204,17 +204,17 @@ The output lists every build to test, new and reused, so it goes straight to `te
 
 ```bash
 # A PR: the Actors whose code or platform tests the branch changed, built into the test version, or reused
-npx apify-test-tools get-affected-actors --base origin/master --stored-builds pr-builds.json \
+npx @apify/test-tools get-affected-actors --base origin/master --stored-builds pr-builds.json \
   | jq '{ actors: (.functionallyChangedActors + .testChangedActors) }' \
-  | npx apify-test-tools build --version-number 0.99
+  | npx @apify/test-tools build --version-number 0.99
 
 # A release: every Actor changed since the last release, into the version users run
-npx apify-test-tools get-affected-actors --since <sha> \
+npx @apify/test-tools get-affected-actors --since <sha> \
   | jq '{ actors: (.functionallyChangedActors + .cosmeticallyChangedActors) }' \
-  | npx apify-test-tools build --version-number default
+  | npx @apify/test-tools build --version-number default
 
 # One Actor, whatever changed
-echo '{ "actors": [{ "actorFullName": "john.doe/my-actor" }] }' | npx apify-test-tools build --version-number 0.99
+echo '{ "actors": [{ "actorFullName": "john.doe/my-actor" }] }' | npx @apify/test-tools build --version-number 0.99
 ```
 
 The input is `{ "actors": [{ "actorFullName": "<owner/name>" }] }`, each Actor with an optional `build` (see above).
@@ -286,7 +286,7 @@ on the version. Version `0.98` can't be rebuilt from the Console afterwards. A z
 command is removed by [`delete-old-builds`](#deleting-old-builds-delete-old-builds) after a week.
 
 ```bash
-APIFY_TOKEN_JOHN_DOE=<token> npx apify-test-tools build-from-local --actors john.doe/my-actor
+APIFY_TOKEN_JOHN_DOE=<token> npx @apify/test-tools build-from-local --actors john.doe/my-actor
 ```
 
 | Flag                         | Default | Meaning                                                                                                  |
@@ -302,12 +302,12 @@ A release is three commands: find what changed since the last released commit, b
 version (the one users run), and announce it.
 
 ```bash
-npx apify-test-tools get-affected-actors --since <sha> > affected.json
+npx @apify/test-tools get-affected-actors --since <sha> > affected.json
 
 jq '{ actors: (.functionallyChangedActors + .cosmeticallyChangedActors) }' affected.json \
-  | npx apify-test-tools build --version-number default --dry-run
+  | npx @apify/test-tools build --version-number default --dry-run
 
-npx apify-test-tools notify --slack-channel "#notif-my-repo" --dry-run < affected.json
+npx @apify/test-tools notify --slack-channel "#notif-my-repo" --dry-run < affected.json
 ```
 
 [`notify`](#notifying-notify) describes what it posts for a release.
@@ -352,14 +352,14 @@ locked) on the Actors given on stdin. Only the tests of those Actors run. It pri
 
 ```bash
 # A PR: test what was just built
-... | npx apify-test-tools build --version-number 0.99 | npx apify-test-tools test > test-report.json
+... | npx @apify/test-tools build --version-number 0.99 | npx @apify/test-tools test > test-report.json
 
 # Scheduled tests: every Actor in the config, on its default build
-npx apify-test-tools get-actor-configs \
-    | npx apify-test-tools test --test-files-glob 'test/platform/{hourly,hourly-without-pr}/**' > test-report.json
+npx @apify/test-tools get-actor-configs \
+    | npx @apify/test-tools test --test-files-glob 'test/platform/{hourly,hourly-without-pr}/**' > test-report.json
 
 # Only some of them
-npx apify-test-tools get-actor-configs --actors john.doe/my-actor | npx apify-test-tools test > test-report.json
+npx @apify/test-tools get-actor-configs --actors john.doe/my-actor | npx @apify/test-tools test > test-report.json
 ```
 
 The input is a JSON array of Actors, each named by its full name: `[{ "actorFullName": "<owner/name>" }]`, the name the
@@ -373,7 +373,7 @@ config for it, so the config file must exist. An Actor that isn't in the config,
 warning, and only its own tests fail.
 
 `test` passes the Actors to Vitest as `ACTOR_BUILDS`, each with its `testTokenEnvVar`, replacing any `ACTOR_BUILDS` in
-its own environment. It needs `vitest` installed in the repository, and fails if the repository has apify-test-tools
+its own environment. It needs `vitest` installed in the repository, and fails if the repository has `@apify/test-tools`
 older than 1.0.0, which could otherwise skip every test. It also excludes `**/dist/**`, which Vitest doesn't
 exclude by default, so a compiled copy of the tests doesn't run next to them. The repository's own `exclude` still
 applies.
@@ -446,14 +446,14 @@ for now, and each call posts to one channel; to post to more channels, call it o
 ```bash
 # A test run: posts only when the tests failed. The message has the failure counts and the first failure, linked to
 # its run, with the other failures in the message's thread
-npx apify-test-tools notify --slack-channel '#notif-my-repo' < test-report.json
-npx apify-test-tools notify --slack-channel '#my-team' < test-report.json
+npx @apify/test-tools notify --slack-channel '#notif-my-repo' < test-report.json
+npx @apify/test-tools notify --slack-channel '#my-team' < test-report.json
 
 # Or straight from test. With `set -o pipefail` (`shell: bash` in GitHub Actions), failed tests still fail the pipe
-npx apify-test-tools get-actor-configs | npx apify-test-tools test | npx apify-test-tools notify --slack-channel '#notif-my-repo'
+npx @apify/test-tools get-actor-configs | npx @apify/test-tools test | npx @apify/test-tools notify --slack-channel '#notif-my-repo'
 
 # A release, see Releasing Actors
-npx apify-test-tools get-affected-actors --since <sha> | npx apify-test-tools notify --slack-channel '#notif-my-repo'
+npx @apify/test-tools get-affected-actors --since <sha> | npx @apify/test-tools notify --slack-channel '#notif-my-repo'
 ```
 
 | Flag              | Input   | Default             | Meaning                                                           |
@@ -515,21 +515,21 @@ To test changed Actor source, you need builds of it. The quickest way is
 
 ```bash
 APIFY_TOKEN_JOHN_DOE=apify_api_xxx \
-    npx apify-test-tools build-from-local --actors john.doe/my-actor > builds.json
+    npx @apify/test-tools build-from-local --actors john.doe/my-actor > builds.json
 ```
 
 To build from git, like CI does:
 
 1. Switch to a dummy branch that you will push and can delete later.
-2. Run `npm i apify-test-tools@latest -D`.
+2. Run `npm i @apify/test-tools@latest -D`.
 3. Push the code you want to test.
 4. Build the Actors on Apify.
 5. Run the tests against those builds. You can change the tests and rerun them on the same builds.
 
 ```bash
-npx apify-test-tools get-affected-actors --base origin/master \
+npx @apify/test-tools get-affected-actors --base origin/master \
     | jq '{ actors: (.functionallyChangedActors + .testChangedActors) }' \
-    | APIFY_TOKEN_JOHN_DOE=apify_api_xxx npx apify-test-tools build --version-number 0.99 > builds.json
+    | APIFY_TOKEN_JOHN_DOE=apify_api_xxx npx @apify/test-tools build --version-number 0.99 > builds.json
 ```
 
 Run it with your dummy branch checked out, and set `--base` to the branch you compare against. It builds the Actors the
@@ -543,5 +543,5 @@ To test existing builds instead, skip the build and write the build array by han
 Then run the tests on the builds with [`test`](#running-tests-test), as often as you like:
 
 ```bash
-APIFY_TOKEN_JOHN_DOE=apify_api_xxx npx apify-test-tools test < builds.json
+APIFY_TOKEN_JOHN_DOE=apify_api_xxx npx @apify/test-tools test < builds.json
 ```

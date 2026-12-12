@@ -25,7 +25,7 @@ export interface BuildData {
     actorRawId: string;
     actorFullName: string;
     buildNumber: string;
-    // Set by `build --wait-until cloned` on builds that were still running, so `test` waits for them
+    // Set by `build --wait-until docker-build` on builds that were still running, so `test` waits for them
     finished?: false;
 }
 

@@ -6,8 +6,15 @@ import type { BuildData } from './types.js';
 /** What the messages name a build by. */
 type BuildRef = Pick<BuildData, 'actorFullName' | 'buildId' | 'buildNumber'>;
 
-/** The line an Apify build logs once it has cloned a Git source, e.g. "ACTOR: Cloned commit ID: 489ac08...". */
+/**
+ * Lines an Apify build logs from a Git source, e.g.
+ *   ACTOR: Cloned commit ID: 489ac08746cec45c880236d51bac85d596a9fdcf
+ *   ACTOR: Found input schema at default location INPUT_SCHEMA.json
+ *   ACTOR: Building container image (cache enabled).
+ * The Docker build starts once the source is cloned and its actor.json and schemas passed the platform's checks.
+ */
 const CLONED_COMMIT_REGEX = /Cloned commit ID: ([0-9a-f]{7,40})\b/;
+const DOCKER_BUILD_STARTED_LINE = 'ACTOR: Building container image';
 
 /** Statuses after which a build doesn't change any more. The others are READY, RUNNING, TIMING-OUT and ABORTING. */
 const FINISHED_STATUSES = new Set(['SUCCEEDED', 'FAILED', 'TIMED-OUT', 'ABORTED']);
@@ -40,12 +47,13 @@ export const fetchBuildLogTail = async (buildClient: BuildClient, actorFullName:
 };
 
 /**
- * Waits until the build has cloned its Git source, which is when the branch it builds from may change again. Fails
- * when the build fails first, or when it cloned another commit than `expectedCommit`, e.g. because something else
- * changed the branch in between. A build that succeeds without logging the commit (should the log format change)
- * passes with a warning, as a build did before this check existed.
+ * Waits until the build starts its Docker build: it has cloned its source, which may then change again, and the
+ * platform has checked its actor.json and schemas, so an invalid schema fails here already. Fails when the build fails
+ * first, or as soon as it cloned another commit than `expectedCommit`, e.g. because something else changed the branch
+ * in between. A build that gets there, or succeeds, without logging the lines (should the log format change) passes
+ * with a warning, as a build did before this check existed.
  */
-export const waitForBuildToClone = async (
+export const waitForDockerBuildToStart = async (
     buildClient: BuildClient,
     { actorFullName, buildId, buildNumber }: BuildRef,
     {
@@ -56,47 +64,55 @@ export const waitForBuildToClone = async (
     }: WaitOptions & { expectedCommit?: string; sourceDescription?: string } = {},
 ): Promise<void> => {
     for (;;) {
-        // The status first: a finished build has its whole log, so a log read after it can't still miss the line
+        // The status first: a finished build has its whole log, so a log read after it can't still miss a line
         const build = await buildClient.get();
         if (!build) throw new Error(`[BUILD][${actorFullName}]: Build ${buildNumber} (${buildId}) no longer exists.`);
-        const clonedCommit = (await buildClient.log().get())?.match(CLONED_COMMIT_REGEX)?.[1];
+        const log = (await buildClient.log().get()) ?? '';
+        const clonedCommit = log.match(CLONED_COMMIT_REGEX)?.[1];
 
-        if (clonedCommit) {
-            if (
-                expectedCommit &&
-                !expectedCommit.startsWith(clonedCommit) &&
-                !clonedCommit.startsWith(expectedCommit)
-            ) {
-                throw new Error(
-                    `[BUILD][${actorFullName}]: Build ${buildNumber} (${buildId}) built commit ${clonedCommit}, but ` +
-                        `${sourceDescription ?? 'the source'} is at ${expectedCommit}. Something else changed it while ` +
-                        `this run was building, so the build doesn't have the checked-out code. Run the workflow again.`,
+        if (
+            clonedCommit &&
+            expectedCommit &&
+            !expectedCommit.startsWith(clonedCommit) &&
+            !clonedCommit.startsWith(expectedCommit)
+        ) {
+            throw new Error(
+                `[BUILD][${actorFullName}]: Build ${buildNumber} (${buildId}) built commit ${clonedCommit}, but ` +
+                    `${sourceDescription ?? 'the source'} is at ${expectedCommit}. Something else changed it while ` +
+                    `this run was building, so the build doesn't have the checked-out code. Run the workflow again.`,
+            );
+        }
+
+        const dockerBuildStarted = log.includes(DOCKER_BUILD_STARTED_LINE);
+        if (dockerBuildStarted || build.status === 'SUCCEEDED') {
+            if (!clonedCommit && expectedCommit) {
+                logger.warn(
+                    `[${actorFullName}]: Build ${buildNumber} (${buildId}) didn't log which commit it cloned, so it ` +
+                        'could not be checked.',
                 );
             }
-            logger.info(`[${actorFullName}]: Build ${buildNumber} cloned commit ${clonedCommit}`);
+            if (!dockerBuildStarted) {
+                logger.warn(`[${actorFullName}]: Build ${buildNumber} succeeded without logging its Docker build.`);
+            }
+            const commit = clonedCommit ? ` from commit ${clonedCommit}` : '';
+            logger.info(`[${actorFullName}]: Build ${buildNumber}${commit} passed the source checks`);
             return;
         }
 
         if (FINISHED_STATUSES.has(build.status)) {
-            if (build.status !== 'SUCCEEDED') {
-                logger.error(await fetchBuildLogTail(buildClient, actorFullName));
-                throw new Error(
-                    `[BUILD][${actorFullName}]: Build ${buildId} (${buildNumber}) ended with status ${build.status} ` +
-                        'before cloning the source. Not continuing with other builds and tests.',
-                );
-            }
-            logger.warn(
-                `[${actorFullName}]: Build ${buildNumber} (${buildId}) succeeded without logging which commit it ` +
-                    'cloned, so it could not be checked.',
+            logger.error(await fetchBuildLogTail(buildClient, actorFullName));
+            throw new Error(
+                `[BUILD][${actorFullName}]: Build ${buildId} (${buildNumber}) ended with status ${build.status} ` +
+                    'before its Docker build started, e.g. on an invalid actor.json or schema. Not continuing with ' +
+                    'other builds and tests.',
             );
-            return;
         }
         await sleep(pollIntervalMs);
     }
 };
 
 /**
- * Waits until the build finishes, for builds that `build --wait-until cloned` printed before they had. Fails unless
+ * Waits until the build finishes, for builds that `build --wait-until docker-build` printed before they had. Fails unless
  * it succeeded.
  */
 export const waitForBuildToSucceed = async (

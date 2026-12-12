@@ -8,7 +8,7 @@ vi.mock('../../../bin/build-progress.js', async (importOriginal) => {
     const actual = await importOriginal<typeof BuildProgress>();
     return {
         ...actual,
-        waitForBuildToClone: vi.fn(async () => undefined),
+        waitForDockerBuildToStart: vi.fn(async () => undefined),
         waitForBuildToSucceed: vi.fn(async () => undefined),
     };
 });
@@ -33,7 +33,7 @@ describe('waitAndSummarizeBuilds', () => {
         const { builder, builders } = fakeBuilder();
         await expect(waitAndSummarizeBuilds([BUILD], builders, 'BUILDS')).resolves.toStrictEqual([BUILD]);
         expect(builder.waitForBuildToFinish).toHaveBeenCalledWith('build-1');
-        expect(BuildProgress.waitForBuildToClone).not.toHaveBeenCalled();
+        expect(BuildProgress.waitForDockerBuildToStart).not.toHaveBeenCalled();
     });
 
     it('also checks the cloned commit when it knows which one it must be', async () => {
@@ -41,22 +41,22 @@ describe('waitAndSummarizeBuilds', () => {
         await waitAndSummarizeBuilds([BUILD], builders, 'BUILDS', {
             expectedCommit: { sha: 'abc123', description: 'origin/pr-testing' },
         });
-        expect(BuildProgress.waitForBuildToClone).toHaveBeenCalledWith({ id: 'client' }, BUILD, {
+        expect(BuildProgress.waitForDockerBuildToStart).toHaveBeenCalledWith({ id: 'client' }, BUILD, {
             expectedCommit: 'abc123',
             sourceDescription: 'origin/pr-testing',
         });
         expect(builder.waitForBuildToFinish).toHaveBeenCalled();
     });
 
-    it('returns once the builds have cloned, marking them unfinished', async () => {
+    it('returns once the Docker builds have started, marking the builds unfinished', async () => {
         const { builder, builders } = fakeBuilder();
         await expect(
             waitAndSummarizeBuilds([BUILD], builders, 'BUILDS', {
-                waitUntil: 'cloned',
+                waitUntil: 'docker-build',
                 expectedCommit: { sha: 'abc123', description: 'origin/pr-testing' },
             }),
         ).resolves.toStrictEqual([{ ...BUILD, finished: false }]);
-        expect(BuildProgress.waitForBuildToClone).toHaveBeenCalled();
+        expect(BuildProgress.waitForDockerBuildToStart).toHaveBeenCalled();
         expect(builder.waitForBuildToFinish).not.toHaveBeenCalled();
     });
 });

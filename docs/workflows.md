@@ -117,9 +117,10 @@ How a run with it works:
 2. Only one run at a time builds from `pr-testing`. A run that finds another one still building waits for it, every 30
    seconds for up to 60 minutes, and logs which run it's waiting for. The lock is released when the holder's build
    step ends, however it ends.
-3. `build --source-branch pr-testing --wait-until cloned` builds `0.99` as it is (see
+3. `build --source-branch pr-testing --wait-until docker-build` builds `0.99` as it is (see
    [Building from a fixed branch](cli.md#building-from-a-fixed-branch---source-branch)). The step ends, and with it
-   the lock, as soon as every build has cloned `pr-testing`, checked against the commit the run pushed. The builds go
+   the lock, as soon as every build has cloned `pr-testing` (checked against the commit the run pushed), passed the
+   `actor.json` and schema checks, and started its Docker build. A schema error still fails this step. The builds go
    on while the dependencies install, and the Test step waits for them with the test tokens before running the tests.
 
 `pr-testing` holds the PR's files without `.github/`. GitHub doesn't let the workflow token push changes to workflow

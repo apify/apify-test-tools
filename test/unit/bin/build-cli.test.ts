@@ -53,8 +53,8 @@ describe('build and notify CLI', () => {
         expect(result.stderr).toContain('--version-number must look like 0.99, got "default"');
     });
 
-    it('takes --wait-until cloned', () => {
-        const result = runBuild('{"actors":[]}', ['--version-number', '0.99', '--wait-until', 'cloned']);
+    it('takes --wait-until docker-build', () => {
+        const result = runBuild('{"actors":[]}', ['--version-number', '0.99', '--wait-until', 'docker-build']);
         expect(result.status, result.stderr).toBe(0);
         expect(JSON.parse(result.stdout)).toStrictEqual([]);
     });

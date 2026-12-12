@@ -98,8 +98,9 @@ const buildOptions = {
         choices: WAIT_UNTIL_CHOICES,
         default: 'finished' as const,
         describe:
-            'finished: wait for the builds to succeed. cloned: return once each new build has cloned the source, ' +
-            'e.g. to free a shared --source-branch sooner; `test` then waits for the builds to finish',
+            'finished: wait for the builds to succeed. docker-build: return once each new build has cloned the ' +
+            'source, passed the actor.json and schema checks and started its Docker build, e.g. to free a shared ' +
+            '--source-branch sooner; `test` then waits for the builds to finish',
     },
 } as const satisfies Record<string, Options>;
 

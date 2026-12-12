@@ -1,7 +1,7 @@
 import type * as ApifyClientTypes from 'apify-client';
 import { ActorSourceType, ApifyApiError, ApifyClient } from 'apify-client';
 
-import { waitForBuildToClone } from './build-progress.js';
+import { waitForDockerBuildToStart } from './build-progress.js';
 import {
     assertBranchHoldsHead,
     getCurrentBranch,
@@ -372,14 +372,16 @@ export class ApifyBuilder {
 }
 
 /** How far `build` waits for the builds it starts, see the `--wait-until` flag. */
-export const WAIT_UNTIL_CHOICES = ['finished', 'cloned'] as const;
+export const WAIT_UNTIL_CHOICES = ['finished', 'docker-build'] as const;
 type WaitUntil = (typeof WAIT_UNTIL_CHOICES)[number];
 
 type WaitOptions = {
-    // 'cloned' returns once each build has cloned its source, with the builds marked `finished: false`. `test`
-    // waits for those before running the tests.
+    // 'docker-build' returns once each build has started its Docker build, past cloning the source and the
+    // platform's actor.json and schema checks, with the builds marked `finished: false`. `test` waits for those
+    // before running the tests.
     waitUntil?: WaitUntil;
-    // The commit each build must clone, checked in either mode. Unset, the cloned commit isn't checked.
+    // The commit each build must clone, checked in either mode, see waitForDockerBuildToStart. Unset, the cloned
+    // commit isn't checked.
     expectedCommit?: { sha: string; description: string };
 };
 
@@ -390,12 +392,12 @@ export const waitAndSummarizeBuilds = async (
     { waitUntil = 'finished', expectedCommit }: WaitOptions = {},
 ): Promise<BuildData[]> => {
     logger.info('=========================================');
-    logger.info(`${waitUntil === 'cloned' ? 'CLONED' : 'FINISHED'} ${label}:`);
+    logger.info(`${waitUntil === 'docker-build' ? 'STARTED DOCKER BUILD OF' : 'FINISHED'} ${label}:`);
     await Promise.all(
         startedBuilds.map(async (buildData) => {
             const builder = buildersMap.get(buildData.actorFullName)!;
-            if (waitUntil === 'cloned' || expectedCommit) {
-                await waitForBuildToClone(builder.buildClient(buildData.buildId), buildData, {
+            if (waitUntil === 'docker-build' || expectedCommit) {
+                await waitForDockerBuildToStart(builder.buildClient(buildData.buildId), buildData, {
                     expectedCommit: expectedCommit?.sha,
                     sourceDescription: expectedCommit?.description,
                 });
@@ -411,7 +413,7 @@ export const waitAndSummarizeBuilds = async (
     }
     logger.info('=========================================');
 
-    if (waitUntil === 'cloned') {
+    if (waitUntil === 'docker-build') {
         logger.info('The builds go on: `test` waits for them to finish');
         return startedBuilds.map((buildData) => ({ ...buildData, finished: false as const }));
     }
@@ -605,7 +607,7 @@ export const buildActors = async ({ actorConfigs, repoUrl, sourceBranch, ...opti
         actorConfigs,
         branch: sourceBranch ?? (await getCurrentBranch()),
         isFixedSourceBranch: sourceBranch !== undefined,
-        // A fixed branch is shared, so each build must have cloned the commit checked above, see waitForBuildToClone
+        // A fixed branch is shared, so each build must have cloned the commit checked above, see waitForDockerBuildToStart
         ...(sourceBranch !== undefined && {
             expectedCommit: {
                 sha: await resolveCommitSha(`refs/remotes/origin/${sourceBranch}`),

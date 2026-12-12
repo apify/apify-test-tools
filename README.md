@@ -226,8 +226,10 @@ No two Actors may share a `folder`, and no two entries may point at the same `ac
 
 ### Token permissions
 
-- **`buildTokenEnvVar`** needs a token with full permissions, for now. It builds the Actors, creates their versions, and
-  deletes their old builds. A token that needs less is planned.
+- **`buildTokenEnvVar`** builds the Actors and deletes their old builds. By default, the PR workflow also points
+  version `0.99` at each PR's branch, which needs a token with full permissions. Opt in to
+  [building from `pr-testing`](docs/workflows.md#building-from-pr-testing-opt-in) and a scoped token with the BUILD
+  permission is enough, for releases too.
 - **`testTokenEnvVar`** depends on the tests:
     - **Server interface tests need a full-permission token**, of the Actor's owner or of an account with write access
       to the Actor, e.g. the same token as its `buildTokenEnvVar`. **Only the owner, or an account with write access to

@@ -1,7 +1,7 @@
 import type * as ApifyClientTypes from 'apify-client';
-import { ActorSourceType, ApifyClient } from 'apify-client';
+import { ActorSourceType, ApifyApiError, ApifyClient } from 'apify-client';
 
-import { getCurrentBranch, normalizeRepoUrl, resolveRepoUrl } from './git.js';
+import { assertBranchHoldsHead, getCurrentBranch, isSameGitSource, normalizeRepoUrl, resolveRepoUrl } from './git.js';
 import { logger } from './logger.js';
 import type { BuildTarget } from './stdin-input.js';
 import type { ActorConfig, BuildData, DryRunPlan, ExistingBuild } from './types.js';
@@ -11,6 +11,8 @@ type BuildPrActorOptions = {
     gitRepoUrl: string;
     actorConfig: ActorConfig;
     actorInfo: ApifyClientTypes.Actor;
+    // False when the version already builds from gitRepoUrl, so building needs no permission to change the Actor
+    updatesVersion: boolean;
 };
 
 // Fixed version number used to build from local source files, since there is no real version to track.
@@ -121,6 +123,47 @@ export const assertEnvVarsMatchDefaultVersion = (
     );
 };
 
+/**
+ * Guards a build from a fixed branch (`build --source-branch`), which CI runs with a token that may only build. The
+ * version must already exist, set up by setup-test-version with its env vars and build tag, since creating it here
+ * would need a token that can change the Actor and would leave both out. A test version must not carry the default
+ * build tag, or every build of it would replace what users run.
+ */
+export const assertFixedSourceVersion = (
+    actorFullName: string,
+    version: ApifyClientTypes.ActorVersion | undefined,
+    versionNumber: string,
+    { defaultVersionNumber, defaultBuildTag }: { defaultVersionNumber: string; defaultBuildTag: string },
+) => {
+    if (!version) {
+        throw new Error(
+            `[${actorFullName}] Version ${versionNumber} doesn't exist. Create it once with ` +
+                `\`apify-test-tools setup-test-version\`, using a token that can change the Actor.`,
+        );
+    }
+    if (versionNumber !== defaultVersionNumber && version.buildTag === defaultBuildTag) {
+        throw new Error(
+            `[${actorFullName}] Version ${versionNumber} has the default build tag "${defaultBuildTag}", so its ` +
+                `builds would go to users. Run \`apify-test-tools setup-test-version\` to give it its own tag.`,
+        );
+    }
+};
+
+/** Why a version update was refused, in words that say what to do, or the original error for any other failure. */
+const explainVersionUpdateError = (
+    error: unknown,
+    actorFullName: string,
+    versionNumber: string,
+    gitRepoUrl: string,
+): unknown => {
+    if (!(error instanceof ApifyApiError) || (error.statusCode !== 401 && error.statusCode !== 403)) return error;
+    return new Error(
+        `[${actorFullName}] Can't point version ${versionNumber} at ${gitRepoUrl}: the token isn't allowed to ` +
+            `change the Actor, e.g. because it may only build. Point the version there once with a token that can, ` +
+            `with \`apify-test-tools setup-test-version\` for the test version or in Apify Console. (${error.message})`,
+    );
+};
+
 export class ApifyBuilder {
     private constructor(
         private readonly apifyClient: ApifyClient,
@@ -136,6 +179,8 @@ export class ApifyBuilder {
         }
         return actorInfo;
     };
+
+    getActorClient = () => this.apifyClient.actor(this.actorFullName);
 
     getDefaultVersionAndTag = async () => resolveDefaultVersion(this.actorFullName, await this.getActorInfo());
 
@@ -155,24 +200,32 @@ export class ApifyBuilder {
         return url.toString();
     };
 
-    // Pass actorInfo when the caller already fetched it, to save an API call
+    // Pass actorInfo when the caller already fetched it, to save an API call. With updateVersion false the version
+    // is built as it is, which needs only the permission to build.
     createVersionAndBuild = async (
         versionNumber: string,
         actorVersion: ApifyClientTypes.ActorVersion,
         useCache: boolean,
         actorInfo?: ApifyClientTypes.Actor,
+        updateVersion = true,
     ): Promise<BuildData> => {
         const actorClient = this.apifyClient.actor(this.actorFullName);
-        const { versions } = actorInfo ?? (await this.getActorInfo());
 
-        // Prepare version
-        const versionMissing = !versions.find((version) => version.versionNumber === versionNumber);
-        if (versionMissing) {
-            // create new version
-            await actorClient.versions().create(actorVersion);
+        if (updateVersion) {
+            const { versions } = actorInfo ?? (await this.getActorInfo());
+            const versionMissing = !versions.find((version) => version.versionNumber === versionNumber);
+            try {
+                if (versionMissing) {
+                    await actorClient.versions().create(actorVersion);
+                } else {
+                    await actorClient.version(versionNumber).update(actorVersion);
+                }
+            } catch (error) {
+                const gitRepoUrl = 'gitRepoUrl' in actorVersion ? actorVersion.gitRepoUrl : 'its new source';
+                throw explainVersionUpdateError(error, this.actorFullName, versionNumber, gitRepoUrl);
+            }
         } else {
-            const version = actorClient.version(versionNumber);
-            await version.update(actorVersion);
+            logger.info(`[${this.actorFullName}]: Version ${versionNumber} already has this source, building it as is`);
         }
 
         // We also get back actId so the testing actor can both match by actor ID and name
@@ -355,6 +408,8 @@ type GitBuildPlan = {
     actorFullName: string;
     versionNumber: string;
     gitRepoUrl: string;
+    // Whether the build first points the version at gitRepoUrl, which needs a token that can change the Actor
+    updatesVersion: boolean;
 };
 
 type RunBuildsOptions = {
@@ -365,6 +420,9 @@ type RunBuildsOptions = {
     // False when the repo URL was passed explicitly, see assertRepoUrlMatchesDefaultVersion
     shouldVerifyRepoUrl: boolean;
     branch: string;
+    // True when branch is a fixed source branch (--source-branch) rather than the checked-out one, see
+    // assertFixedSourceVersion
+    isFixedSourceBranch?: boolean;
     dryRun: boolean;
     // See assertEnvVarsMatchDefaultVersion
     requireEnvVarsInSync?: boolean;
@@ -374,6 +432,7 @@ export const runBuilds = async ({
     repoUrl,
     shouldVerifyRepoUrl,
     branch,
+    isFixedSourceBranch = false,
     actorConfigs,
     versionNumber,
     dryRun,
@@ -401,6 +460,13 @@ export const runBuilds = async ({
             }
             const targetVersionNumber =
                 versionNumber === DEFAULT_VERSION_KEYWORD ? defaultVersionNumber : versionNumber;
+            const currentVersion = actorInfo.versions.find((v) => v.versionNumber === targetVersionNumber);
+            if (isFixedSourceBranch) {
+                assertFixedSourceVersion(actorConfig.actorFullName, currentVersion, targetVersionNumber, {
+                    defaultVersionNumber,
+                    defaultBuildTag,
+                });
+            }
             if (requireEnvVarsInSync) {
                 assertEnvVarsMatchDefaultVersion(
                     actorConfig.actorFullName,
@@ -415,11 +481,18 @@ export const runBuilds = async ({
             if (!actorConfig.folder.isRoot()) {
                 gitRepoUrl = `${gitRepoUrl}:${actorConfig.folder}`;
             }
+            // Rewriting a version with the source it already has changes nothing, and skipping it is what lets a token
+            // that may only build build a version that points at the right branch, e.g. the default one at master
+            const updatesVersion = !(
+                currentVersion?.sourceType === ActorSourceType.GitRepo &&
+                isSameGitSource(currentVersion.gitRepoUrl, gitRepoUrl)
+            );
             return {
                 actorConfig,
                 actorInfo,
                 gitRepoUrl,
                 versionNumber: targetVersionNumber,
+                updatesVersion,
             };
         }),
     );
@@ -431,9 +504,11 @@ export const runBuilds = async ({
             actorFullName: buildConfig.actorConfig.actorFullName,
             versionNumber: buildConfig.versionNumber,
             gitRepoUrl: buildConfig.gitRepoUrl,
+            updatesVersion: buildConfig.updatesVersion,
         }));
         for (const build of builds) {
-            logger.info(`  ${build.actorFullName} (${build.versionNumber}) from ${build.gitRepoUrl}`);
+            const update = build.updatesVersion ? ', pointing the version there first' : '';
+            logger.info(`  ${build.actorFullName} (${build.versionNumber}) from ${build.gitRepoUrl}${update}`);
         }
         return { dryRun: true, builds };
     }
@@ -451,30 +526,44 @@ export const runBuilds = async ({
             sourceType: ActorSourceType.GitRepo,
         };
         // Always with the Docker cache: CI always asked for it, and a clean build can still be started on the platform
-        return builder.createVersionAndBuild(buildConfig.versionNumber, actorVersion, true, buildConfig.actorInfo);
+        return builder.createVersionAndBuild(
+            buildConfig.versionNumber,
+            actorVersion,
+            true,
+            buildConfig.actorInfo,
+            buildConfig.updatesVersion,
+        );
     });
 };
 
-type BuildActorsOptions = Omit<RunBuildsOptions, 'repoUrl' | 'shouldVerifyRepoUrl' | 'branch'> & {
+type BuildActorsOptions = Omit<
+    RunBuildsOptions,
+    'repoUrl' | 'shouldVerifyRepoUrl' | 'branch' | 'isFixedSourceBranch'
+> & {
     // Defaults to the `origin` remote, see resolveRepoUrl
     repoUrl?: string;
+    // Build from this branch instead of the checked-out one, see assertBranchHoldsHead and assertFixedSourceVersion
+    sourceBranch?: string;
 };
 
 /**
- * Builds exactly the given Actors from the checked-out Git branch, as it is on the remote. Fails on a detached HEAD,
- * where there is no branch to build. Used by `build` and the commands built on top of it.
+ * Builds exactly the given Actors from the checked-out Git branch, as it is on the remote, or from sourceBranch when
+ * given. Without sourceBranch, fails on a detached HEAD, where there is no branch to build. Used by `build` and the
+ * commands built on top of it.
  */
-export const buildActors = async ({ actorConfigs, repoUrl, ...options }: BuildActorsOptions) => {
+export const buildActors = async ({ actorConfigs, repoUrl, sourceBranch, ...options }: BuildActorsOptions) => {
     if (actorConfigs.length === 0) {
         logger.info('No Actors to build');
         // Still the dry-run shape in a dry run, so it can't pass for a real (empty) result
         return options.dryRun ? { dryRun: true as const, builds: [] } : [];
     }
+    if (sourceBranch !== undefined) await assertBranchHoldsHead(sourceBranch);
     return runBuilds({
         ...options,
         ...(await resolveRepoUrl(repoUrl)),
         actorConfigs,
-        branch: await getCurrentBranch(),
+        branch: sourceBranch ?? (await getCurrentBranch()),
+        isFixedSourceBranch: sourceBranch !== undefined,
     });
 };
 

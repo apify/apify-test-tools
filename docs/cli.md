@@ -184,8 +184,8 @@ again:
 
 ## Building Actors (`build`)
 
-`build` builds exactly the Actors given on stdin, from the checked-out branch as it is on the remote, and prints the
-builds. It doesn't look at git history: you pick the Actors, usually from the output of
+`build` builds exactly the Actors given on stdin, from the checked-out branch as it is on the remote (or from
+`--source-branch`), and prints the builds. It doesn't look at git history: you pick the Actors, usually from the output of
 [`get-affected-actors`](#finding-affected-actors-get-affected-actors). An Actor listed twice is built once, so the
 lists of `get-affected-actors` can be joined without removing duplicates. A detached `HEAD` is an error, since there is
 no branch to build from.
@@ -227,6 +227,7 @@ its own (the default shell has no `pipefail`).
 | ---------------------------- | ------------------- | ------------------------------------------------------------------------------------------------------------------------------------------- |
 | `--version-number`           | required            | Version to build, as `<major>.<minor>` like `0.99`, or `default` for each Actor's default version (the one its default build tag points to) |
 | `--repo-url`                 | the `origin` remote | Repository to build from, see [Repository check](#repository-check)                                                                         |
+| `--source-branch`            | the checked-out one | Branch to build from, see [Building from a fixed branch](#building-from-a-fixed-branch---source-branch)                                     |
 | `--require-env-vars-in-sync` | `false`             | Fail unless the built version's env var names match the default version's, see [Env var check](#env-var-check)                              |
 | `--dry-run`                  | `false`             | See [Dry runs](#dry-runs---dry-run)                                                                                                         |
 
@@ -246,6 +247,11 @@ keep running the previous build. Builds always use the Docker cache.
 
 Every Actor needs a build under its default build tag, built from a Git repository version that points to this
 repository. Build it once manually on the platform before the first run.
+
+Before building, `build` points the version's Git URL at the branch it builds, unless the version already points there
+(in any URL form). Changing a version needs a token that can change the Actor. Building a version that already points
+at the right branch needs only the BUILD permission, so a release from `master` can run with a build-only token. When
+the token can't change the version, `build` fails with a message saying how to point it there.
 
 ### Repository check
 
@@ -269,6 +275,22 @@ The CLI leaves the check off by default, so a one-off build (for example, of a d
 [`public_pr-build-test.yaml`](workflows.md#public_pr-build-testyaml) turns it on by default; set its
 `require-env-vars-in-sync` input to `false` to turn it off.
 
+### Building from a fixed branch (`--source-branch`)
+
+`--source-branch <branch>` builds from that branch of the remote instead of the checked-out one. That's how
+[`public_pr-build-test.yaml`](workflows.md#building-from-pr-testing-opt-in) builds `0.99` from `pr-testing`. Before
+building, it checks that:
+
+- `origin/<branch>` holds the checked-out code: its files are `HEAD`'s, or `HEAD`'s without `.github/`, as the PR
+  workflow publishes them. Otherwise the build wouldn't contain the code the tests then check. Fetch or push the branch
+  first.
+- The version exists. [`setup-test-version`](#setting-up-the-test-version-setup-test-version) creates it with the right
+  build tag and env vars, which `build` doesn't set.
+- A version other than the default one doesn't have the default build tag (usually `latest`). Otherwise every build of
+  it would go to users.
+
+With these, a detached `HEAD` is fine.
+
 ## Build from local source (`build-from-local`)
 
 Builds Actors from your local files, with no push needed, into version `0.98`. Like `apify push`, it zips the sources
@@ -287,6 +309,53 @@ APIFY_TOKEN_JOHN_DOE=<token> npx @apify/test-tools build-from-local --actors joh
 | `--ignore`                   | none    | Never build these Actors                                                                                 |
 | `--require-env-vars-in-sync` | `false` | Fail unless the env var names of `0.98` match the default version's, see [Env var check](#env-var-check) |
 | `--dry-run`                  | `false` | Check the token, the Actor, and the zipped sources without uploading or building                         |
+
+## Setting up the test version (`setup-test-version`)
+
+Points each Actor's test version (`0.99`) at a fixed branch (`pr-testing`) for good, so CI can build it with a token
+that only has the BUILD permission (see [Building from `pr-testing`](workflows.md#building-from-pr-testing-opt-in)).
+Run it once per repository, with tokens that can change the Actors, and again when you add an Actor or move one to
+another folder. Running it again changes nothing that's already set up.
+
+```bash
+APIFY_TOKEN_JOHN_DOE=<token> npx @apify/test-tools setup-test-version --dry-run
+APIFY_TOKEN_JOHN_DOE=<token> npx @apify/test-tools setup-test-version
+```
+
+For each Actor, it:
+
+- creates the version, or updates it, to build from `<origin>#pr-testing[:folder]`, after the same
+  [Repository check](#repository-check) as `build`;
+- gives it the build tag `pr-testing`. It refuses to set up the default version itself;
+- copies the default version's plain env vars it doesn't have. It never changes or removes the env vars it has. The API
+  doesn't return secret values, so it lists the secret env vars to add in Apify Console, and the env vars only the test
+  version has.
+
+| Flag               | Default             | Meaning                                                             |
+| ------------------ | ------------------- | ------------------------------------------------------------------- |
+| `--version-number` | `0.99`              | The test version to set up                                          |
+| `--source-branch`  | `pr-testing`        | The branch it builds from                                           |
+| `--actors`         | all                 | Only set up these Actors                                            |
+| `--ignore`         | none                | Never set up these Actors                                           |
+| `--repo-url`       | the `origin` remote | Repository to build from, see [Repository check](#repository-check) |
+| `--dry-run`        | `false`             | See [Dry runs](#dry-runs---dry-run)                                 |
+
+It prints what it did for each Actor:
+
+```json
+[
+    {
+        "actorFullName": "john.doe/my-actor",
+        "versionNumber": "0.99",
+        "gitRepoUrl": "git@github.com:john-doe/actors#pr-testing:actors/my-actor",
+        "buildTag": "pr-testing",
+        "version": "updated",
+        "copiedEnvVars": ["MAX_ITEMS"],
+        "secretEnvVarsToAdd": ["API_KEY"],
+        "extraEnvVars": []
+    }
+]
+```
 
 ## Releasing Actors
 

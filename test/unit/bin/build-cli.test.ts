@@ -41,6 +41,18 @@ describe('build and notify CLI', () => {
         expect(result.stderr).toContain('Missing required argument: version-number');
     });
 
+    it('builds nothing for an empty list from a fixed source branch, without needing the branch', () => {
+        const result = runBuild('{"actors":[]}', ['--version-number', '0.99', '--source-branch', 'pr-testing']);
+        expect(result.status, result.stderr).toBe(0);
+        expect(JSON.parse(result.stdout)).toStrictEqual([]);
+    });
+
+    it('setup-test-version rejects a version that is not a version number', () => {
+        const result = run(['setup-test-version', '--version-number', 'default'], '');
+        expect(result.status).toBe(1);
+        expect(result.stderr).toContain('--version-number must look like 0.99, got "default"');
+    });
+
     it('notify takes one channel per call', () => {
         const result = run(['notify', '--slack-channel', '#a', '--slack-channel', '#b'], '{}');
         expect(result.status).toBe(1);

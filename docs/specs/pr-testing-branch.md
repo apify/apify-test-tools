@@ -1,6 +1,6 @@
 # Spec: Build PRs from a fixed `pr-testing` branch
 
-Status: draft. Opt-in on `workflows-v1`, see [Opt-in](#opt-in). Default from `workflows-v2`.
+Status: implemented as an opt-in on `workflows-v1`, see [Opt-in](#opt-in). Default from `workflows-v2`. User docs: [Building from `pr-testing`](../workflows.md#building-from-pr-testing-opt-in) and [`setup-test-version`](../cli.md#setting-up-the-test-version-setup-test-version).
 
 ## Problem
 
@@ -68,13 +68,13 @@ When the switch is on and the grant is missing, the publish step fails with: "us
 - **CLI `setup-test-version`:** a new command. It does nothing unless someone runs it.
 - **`build` skips `version.update` when the version already has the URL it would set.** Rewriting a version with the same values changes nothing, so this is safe for everyone, and it's what lets master's CI run with a BUILD-only token: the default version already points at `#master`. There's no switch on the master workflow. A repo swaps the token, and if the URL is wrong, the build fails with a clear error instead of a bare 403.
 - **Composite action `checkout-restore-dependencies`:** new optional inputs `publish-pr-testing` and `github-token`. Unset, the action runs exactly as today, `persist-credentials` included.
-- **Guard for local builds:** today a developer's `build --version-number 0.99` without `--source-branch` repoints `0.99` to their own branch. If `0.99` currently points at `#pr-testing`, it now refuses and asks for `--source-branch pr-testing` or `build-from-local`. This only triggers in repos that opted in.
+- **No guard for local builds:** a developer's `build --version-number 0.99` with a write token still repoints `0.99` to their branch, as today. A guard would also block opting out. The next PR build then tries to point `0.99` back, and with a BUILD-only token fails with "run `setup-test-version`".
 
 ### Opting in
 
 For each repo:
 
-1. Run `setup-test-version` locally with a write token. This repoints `0.99`, sets its build tag and env vars, and creates `pr-testing`.
+1. Run `setup-test-version` locally with a write token. This repoints `0.99` and sets its build tag and env vars. The first PR run creates `pr-testing`.
 2. Add the ruleset exception for `pr-testing`, if the repo has a ruleset covering all branches.
 3. Set `use-pr-testing-branch: true` and the permissions in the PR caller. Merge, and check one PR.
 4. Swap the build tokens in `CONFIG_SECRETS` for BUILD-only ones, in both the PR caller and the master caller.
@@ -98,7 +98,7 @@ checkout (persist-credentials: false)
 publish to pr-testing (acquire lock + push)    <- the only step with GITHUB_TOKEN, before any PR code runs
 install dependencies (npm ci / pnpm install)
 find affected Actors
-Build 0.99 (holds pr-testing)                  <- Apify BUILD token; the lock is released when this step ends
+Build (holds the pr-testing lock)              <- Apify BUILD token; the lock is released when this step ends
 test                                           <- tests run on build IDs, so they don't need the lock
 store last validated commit
 ```
@@ -135,7 +135,7 @@ Run: 1234567890/1
 
 `Run` is `<run_id>/<run_attempt>`. The attempt matters: without it, a re-run would see its own earlier commit and wait for itself.
 
-**The lock is held** while that run attempt still has a job whose step `Build 0.99 (holds pr-testing)` hasn't completed:
+**The lock is held** while that run attempt still has a job whose step `Build (holds the pr-testing lock)` hasn't completed. Until that job has started, its steps aren't known, so the lock is held while any job of the attempt is unfinished:
 
 ```
 GET /repos/{owner}/{repo}/actions/runs/{run_id}/attempts/{attempt}/jobs   (actions: read)
@@ -193,8 +193,7 @@ A human runs this locally with a token that has write. It's idempotent, has `--d
     - `gitRepoUrl: <origin>#pr-testing[:folder]`, where the repo is checked against the default version's, like `assertRepoUrlMatchesDefaultVersion` does today;
     - an **explicit build tag** `pr-testing`. The command refuses the Actor's default build tag: if `0.99` ever carried `latest`, PR code would go to users.
 - Copies env vars from the default version. The API redacts secret values, so the command creates secret variables with placeholder values and lists them for the human to fill in through the Console. The `require-env-vars-in-sync` check keeps catching drift afterwards.
-- Checks that the default version points at `<origin>#<default branch>[:folder]` and fixes it if it doesn't, so master's CI can build without write too.
-- Creates `pr-testing` if it's missing, as the stripped default-branch commit.
+  It doesn't touch the default version: master's `build` already skips the update when the default version points at `#master`, which it does after any earlier release. It doesn't create `pr-testing` either; the first PR run does.
 
 Most Actors already have a `0.99` pointing at whichever PR branch was tested last, so for them this is a repoint.
 
@@ -222,7 +221,7 @@ With the flag, `build` also fails if:
 Other `build` behaviour:
 
 - The env var sync check stays as it is.
-- In the PR flow, `build` checks that the tip of `pr-testing` has the `PR-Head` of the commit being tested. This is a cheap guard against lock bugs and manual pushes.
+- With the flag, `build` checks that `origin/<branch>` holds the checked-out code: its tree equals `HEAD`'s, or `HEAD`'s without `.github/`. This is a cheap guard against lock bugs and manual pushes, and needs no trailer parsing.
 - With the flag, `build` doesn't need `getCurrentBranch`, so a detached HEAD works.
 
 Nothing else changes:

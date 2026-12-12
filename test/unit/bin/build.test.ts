@@ -3,7 +3,7 @@ import os from 'node:os';
 import path from 'node:path';
 
 import type * as ApifyClientTypes from 'apify-client';
-import { ActorSourceType, ApifyClient } from 'apify-client';
+import { ActorSourceType, ApifyApiError, ApifyClient } from 'apify-client';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import {
@@ -285,6 +285,8 @@ describe('dry run', () => {
                     actorFullName: ACTOR,
                     versionNumber: '0.99',
                     gitRepoUrl: `${REPO_URL}#feature:actors/a`,
+                    // The fixture has no version 0.99, so it's created
+                    updatesVersion: true,
                 },
             ],
         });
@@ -331,6 +333,95 @@ describe('dry run', () => {
         it('should not check the env vars unless asked to', async () => {
             await expect(runDryBuilds()).resolves.toMatchObject({ dryRun: true });
         });
+    });
+
+    describe('building from a fixed source branch', () => {
+        const PR_TESTING_URL = `${REPO_URL}#pr-testing:actors/a`;
+        // null leaves the test version out
+        const withTestVersion = (testVersion: Partial<ApifyClientTypes.ActorVersion> | null = {}) => {
+            actorInfo = makeActorInfo({
+                versions: [
+                    {
+                        versionNumber: '0.1',
+                        sourceType: ActorSourceType.GitRepo,
+                        gitRepoUrl: `${REPO_URL}#master:actors/a`,
+                        buildTag: 'latest',
+                    },
+                    ...(testVersion
+                        ? [
+                              {
+                                  versionNumber: '0.99',
+                                  sourceType: ActorSourceType.GitRepo,
+                                  gitRepoUrl: PR_TESTING_URL,
+                                  buildTag: 'pr-testing',
+                                  ...testVersion,
+                              } as ApifyClientTypes.ActorVersion,
+                          ]
+                        : []),
+                ],
+            });
+        };
+        const runFixedBuilds = async (versionNumber = '0.99') => {
+            const result = await runBuilds({
+                actorConfigs: [actorConfig],
+                repoUrl: REPO_URL,
+                shouldVerifyRepoUrl: true,
+                branch: 'pr-testing',
+                isFixedSourceBranch: true,
+                dryRun: true,
+                versionNumber,
+            });
+            if (Array.isArray(result)) throw new Error('A dry run must return a plan, not builds');
+            return result.builds[0];
+        };
+
+        it('builds a version that already points at the branch as it is', async () => {
+            withTestVersion();
+            await expect(runFixedBuilds()).resolves.toStrictEqual({
+                actorFullName: ACTOR,
+                versionNumber: '0.99',
+                gitRepoUrl: PR_TESTING_URL,
+                updatesVersion: false,
+            });
+        });
+
+        it('points the version at the branch first when it points elsewhere', async () => {
+            withTestVersion({ gitRepoUrl: `${REPO_URL}#old-pr:actors/a` });
+            await expect(runFixedBuilds()).resolves.toMatchObject({ updatesVersion: true });
+        });
+
+        it('fails when the version does not exist, since only setup-test-version sets it up', async () => {
+            withTestVersion(null);
+            await expect(runFixedBuilds()).rejects.toThrow("Version 0.99 doesn't exist. Create it once with");
+        });
+
+        it('fails when the test version carries the default build tag', async () => {
+            withTestVersion({ buildTag: 'latest' });
+            await expect(runFixedBuilds()).rejects.toThrow('has the default build tag "latest"');
+        });
+
+        it('allows the default build tag on the default version itself', async () => {
+            withTestVersion();
+            await expect(runFixedBuilds('default')).resolves.toMatchObject({ versionNumber: '0.1' });
+        });
+    });
+
+    it('should skip the version update when the version already has the source, in another URL form', async () => {
+        actorInfo = makeActorInfo({
+            versions: [
+                {
+                    versionNumber: '0.1',
+                    sourceType: ActorSourceType.GitRepo,
+                    gitRepoUrl: `${REPO_URL}#master:actors/a`,
+                },
+                {
+                    versionNumber: '0.99',
+                    sourceType: ActorSourceType.GitRepo,
+                    gitRepoUrl: 'https://github.com/owner/repo.git#feature:actors/a',
+                },
+            ],
+        });
+        await expect(runDryBuilds()).resolves.toMatchObject({ builds: [{ updatesVersion: false }] });
     });
 
     it('should not delete old builds', async () => {
@@ -434,5 +525,78 @@ describe('buildOrReuseActors', () => {
         await expect(
             planned([{ actorFullName: 'owner/a', build: 'default' }, { actorFullName: 'owner/a' }]),
         ).resolves.toStrictEqual(['owner/a']);
+    });
+});
+
+describe('createVersionAndBuild', () => {
+    const TOKEN_ENV_VAR = 'APIFY_TOKEN_BUILD';
+    const createVersion = vi.fn();
+    const updateVersion = vi.fn();
+    const startBuild = vi.fn(async () => ({ id: 'build-id', actId: 'actor-id', buildNumber: '0.99.3' }));
+    const actorInfo = makeActorInfo({
+        versions: [
+            { versionNumber: '0.99', sourceType: ActorSourceType.GitRepo, gitRepoUrl: `${REPO_URL}#pr-testing` },
+        ],
+    });
+    const version: ApifyClientTypes.ActorVersion = {
+        versionNumber: '0.99',
+        sourceType: ActorSourceType.GitRepo,
+        gitRepoUrl: `${REPO_URL}#feature`,
+    };
+    let builder: ApifyBuilder;
+
+    beforeEach(() => {
+        vi.stubEnv(TOKEN_ENV_VAR, 'token');
+        vi.mocked(ApifyClient).mockImplementation(function () {
+            return {
+                actor: () => ({
+                    get: async () => actorInfo,
+                    versions: () => ({ create: createVersion }),
+                    version: () => ({ update: updateVersion }),
+                    build: startBuild,
+                }),
+            };
+        } as never);
+        builder = ApifyBuilder.fromActorConfig({
+            actorFullName: ACTOR,
+            buildTokenEnvVar: TOKEN_ENV_VAR,
+        } as ActorConfig);
+    });
+
+    afterEach(() => {
+        vi.unstubAllEnvs();
+        vi.clearAllMocks();
+    });
+
+    it('updates the version before building by default', async () => {
+        await builder.createVersionAndBuild('0.99', version, true, actorInfo);
+        expect(updateVersion).toHaveBeenCalledWith(version);
+        expect(startBuild).toHaveBeenCalledWith('0.99', { useCache: true });
+    });
+
+    it('only builds when told the version already has its source', async () => {
+        await expect(builder.createVersionAndBuild('0.99', version, true, actorInfo, false)).resolves.toMatchObject({
+            buildId: 'build-id',
+        });
+        expect(updateVersion).not.toHaveBeenCalled();
+        expect(createVersion).not.toHaveBeenCalled();
+        expect(startBuild).toHaveBeenCalledOnce();
+    });
+
+    it('explains an update the token is not allowed to make, and does not build', async () => {
+        const refused = Object.assign(Object.create(ApifyApiError.prototype) as ApifyApiError, {
+            statusCode: 403,
+            message: 'Insufficient permissions for the Actor',
+        });
+        updateVersion.mockRejectedValueOnce(refused);
+        await expect(builder.createVersionAndBuild('0.99', version, true, actorInfo)).rejects.toThrow(
+            `Can't point version 0.99 at ${REPO_URL}#feature: the token isn't allowed to change the Actor`,
+        );
+        expect(startBuild).not.toHaveBeenCalled();
+    });
+
+    it('passes other update errors through', async () => {
+        updateVersion.mockRejectedValueOnce(new Error('network down'));
+        await expect(builder.createVersionAndBuild('0.99', version, true, actorInfo)).rejects.toThrow('network down');
     });
 });

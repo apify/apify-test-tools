@@ -13,6 +13,20 @@ inputs:
             The CONFIG_SECRETS workflow secret, if the caller passed one. Every value inside it is
             registered as a mask, see .github/scripts/mask-config-secrets.sh.
         required: false
+    publish-pr-testing:
+        description: >-
+            'true' copies the checked-out PR code to the pr-testing branch, once no other run builds from it, before
+            any dependency is installed. See .github/scripts/publish-pr-testing.mjs. Needs github-token and pr-number.
+            It also keeps the token out of .git/config, so no later step can read it.
+        required: false
+        default: 'false'
+    github-token:
+        description: >-
+            Token with `contents: write` and `actions: read`, for publish-pr-testing only. Only the publish step sees it.
+        required: false
+    pr-number:
+        description: The pull request number, for the pr-testing commit message.
+        required: false
 
 outputs:
     scripts-path:
@@ -43,6 +57,9 @@ runs:
               # We want to test our branch, not GitHub's fake merge commit (we must test that before merging anyway)
               # head_ref must be used for pull_request but for push and schedule events we have to use ref to get the branch name
               ref: ${{ github.head_ref || github.ref }}
+              # The checkout keeps the job's token in .git/config by default, where any later step could read it.
+              # Publishing to pr-testing needs a token that can push, so then it's passed to that one step instead.
+              persist-credentials: ${{ inputs.publish-pr-testing != 'true' }}
 
         - name: Use Node.js 24
           uses: actions/setup-node@v5
@@ -51,6 +68,17 @@ runs:
               # v5 caches automatically when package.json has a `packageManager` field.
               # The node_modules cache below is the only cache we want.
               package-manager-cache: false
+
+        # Before the dependencies are installed, so no code from the PR's dependency tree has run yet: a postinstall
+        # script could otherwise tamper with this step (e.g. through $GITHUB_ENV or $GITHUB_PATH) and use the token.
+        # The lock it takes is released when the workflow's build step ends, so no later step needs the token.
+        - name: Publish to the pr-testing branch
+          if: inputs.publish-pr-testing == 'true'
+          shell: bash
+          env:
+              GITHUB_TOKEN: ${{ inputs.github-token }}
+              PR_NUMBER: ${{ inputs.pr-number }}
+          run: node "${{ github.action_path }}/../../scripts/publish-pr-testing.mjs"
 
         # `github.action_path` only resolves inside this composite action, but the steps that use
         # .github/scripts/ live in the calling workflows. Resolving it once here and exposing it as

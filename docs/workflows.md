@@ -64,11 +64,12 @@ Validates a pull request with two parallel jobs. A new push to the same PR cance
 If your Actors aren't written in JavaScript or TypeScript, define the `build-check`, `lint`, and `test` scripts (for
 example, to run your language's own checks). Without them, the TypeScript, Lint, and Test checks fail.
 
-| Input                      | Type    | Default            | Description                                                                                                                 |
-| -------------------------- | ------- | ------------------ | --------------------------------------------------------------------------------------------------------------------------- |
-| `skip-platform-tests`      | boolean | `false`            | Skip the `platformTest` job and run the static checks only                                                                  |
-| `test-files-glob`          | string  | `test/platform/**` | Glob of the test files to run, from the repo root. Empty means the default. See [Splitting the tests](#splitting-the-tests) |
-| `require-env-vars-in-sync` | boolean | `true`             | Fail the build unless the env var names of `0.99` match the default version's. See [Env var check](cli.md#env-var-check)    |
+| Input                      | Type    | Default            | Description                                                                                                                                                                     |
+| -------------------------- | ------- | ------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `skip-platform-tests`      | boolean | `false`            | Skip the `platformTest` job and run the static checks only                                                                                                                      |
+| `test-files-glob`          | string  | `test/platform/**` | Glob of the test files to run, from the repo root. Empty means the default. See [Splitting the tests](#splitting-the-tests)                                                     |
+| `require-env-vars-in-sync` | boolean | `true`             | Fail the build unless the env var names of `0.99` match the default version's. See [Env var check](cli.md#env-var-check)                                                        |
+| `use-pr-testing-branch`    | boolean | `false`            | Opt-in: build `0.99` from the fixed `pr-testing` branch, so the build tokens only need the BUILD permission. See [Building from `pr-testing`](#building-from-pr-testing-opt-in) |
 
 Secrets: `CONFIG_SECRETS` with each Actor's `buildTokenEnvVar` and `testTokenEnvVar`, and optionally `NPM_TOKEN`. With
 `skip-platform-tests`, only `NPM_TOKEN`.
@@ -94,6 +95,60 @@ jobs:
                     "APIFY_TOKEN_PARTNER": "${{ secrets.APIFY_TOKEN_PARTNER }}"
                 }
 ```
+
+### Building from `pr-testing` (opt-in)
+
+By default, each run points version `0.99` of every Actor it builds at the PR's branch, then builds it. Changing a
+version needs an Apify token that can change the Actor, its settings and env vars included. With
+`use-pr-testing-branch`, `0.99` builds from the fixed `pr-testing` branch for good, and each run copies the PR's code
+there instead. The build tokens then only need the BUILD permission.
+
+How a run with it works:
+
+1. Right after checkout, before any dependency is installed, the run copies the PR's code to `pr-testing`. This is the
+   only step that gets the GitHub token. The checkout keeps the token out of `.git/config`, so no later step can read
+   it.
+2. Only one run at a time builds from `pr-testing`. A run that finds another one still building waits for it, every 30
+   seconds for up to 60 minutes, and logs which run it's waiting for. The lock is released when the holder's build
+   step ends, however it ends.
+3. `build --source-branch pr-testing` builds `0.99` as it is (see
+   [Building from a fixed branch](cli.md#building-from-a-fixed-branch---source-branch)). The tests then run on those
+   builds, without holding the lock.
+
+`pr-testing` holds the PR's files without `.github/`. GitHub doesn't let the workflow token push changes to workflow
+files, and Actor builds don't read that folder. Fork PRs can't publish, as they can't build today.
+
+To opt a repository in:
+
+1. Run [`setup-test-version`](cli.md#setting-up-the-test-version-setup-test-version) once, with tokens that can change
+   the Actors. It points `0.99` at `pr-testing`, gives it the build tag `pr-testing`, and copies the default version's
+   plain env vars. Add the secret env vars it lists in Apify Console.
+2. If a branch ruleset covers every branch (for example, blocking force pushes), exclude `pr-testing` from it.
+3. Turn the input on, and grant the permissions on the calling job. A reusable workflow can't ask for them itself
+   without breaking every caller that doesn't opt in:
+
+    ```yaml
+    jobs:
+        buildAndTest:
+            permissions:
+                contents: write # to push pr-testing
+                actions: read # to see whether the run holding pr-testing finished building
+            uses: apify/apify-test-tools/.github/workflows/public_pr-build-test.yaml@workflows-v1
+            with:
+                use-pr-testing-branch: true
+            secrets:
+                CONFIG_SECRETS: ...
+    ```
+
+4. Once a PR passes, replace the build tokens in `CONFIG_SECRETS` with tokens that only have the BUILD permission, here
+   and in [`public_push-build-latest.yaml`](#public_push-build-latestyaml). Its build only changes the default version
+   when the version doesn't point at the branch it builds already.
+
+Re-run `setup-test-version` when you add an Actor or move one to another folder. Until then, its build fails with
+a message that says so.
+
+To opt out, turn the input off and give the PR workflow a token that can change the Actors again. The next run points
+`0.99` back at the PR's branch.
 
 ## `public_push-build-latest.yaml`
 
@@ -455,6 +510,7 @@ need it:
 | `SLACK_BOT_TOKEN`                 | the `notify` steps only                                                                                                                                                          |
 | `PAGERDUTY_INTEGRATION_KEY`       | the PagerDuty notification steps of `public_platform-tests.yaml` only; optional, requires `pagerduty-severity`                                                                   |
 | `ANTHROPIC_API_KEY`               | the Claude steps only                                                                                                                                                            |
+| `GITHUB_TOKEN` (`github.token`)   | with `use-pr-testing-branch`, the step that publishes to `pr-testing` only, before any dependency is installed. Otherwise, as GitHub passes it to actions                        |
 
 The build and test steps get only the tokens the config declares for that step: a secret that merely looks like an
 Apify token is not passed on, and `CONFIG_SECRETS` itself never reaches the CLI.

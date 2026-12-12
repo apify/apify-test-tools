@@ -59,7 +59,7 @@ const resolveVitestFilters = async (testFilesGlob: string, cwd: string): Promise
 };
 
 /**
- * Waits for the builds `build --wait-until cloned` printed before they finished, each with the token its tests run
+ * Waits for the builds `build --wait-until docker-build` printed before they finished, each with the token its tests run
  * with, the only one this step has. Throws when one doesn't succeed.
  */
 export const waitForUnfinishedBuilds = async (

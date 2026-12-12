@@ -115,7 +115,8 @@ jobs:
             # The library never sees secrets it doesn't need
             # With use-pr-testing-branch, 0.99 builds from pr-testing as it is, and other PRs wait until this step
             # ends to publish there (publish-pr-testing.mjs looks for this step by its name). The step ends as soon
-            # as every build has cloned pr-testing (--wait-until cloned), and Test waits for the builds to finish.
+            # as every build has cloned pr-testing and started its Docker build (--wait-until docker-build), so schema
+            # errors still fail it, and Test waits for the builds to finish.
             - name: ${{ inputs.use-pr-testing-branch && 'Build (holds the pr-testing lock)' || 'Build' }}
               # bash rather than the default shell, for pipefail
               shell: bash
@@ -126,7 +127,7 @@ jobs:
                   USE_PR_TESTING_BRANCH: ${{ inputs.use-pr-testing-branch }}
               run: |
                   source_branch=()
-                  [ "$USE_PR_TESTING_BRANCH" = true ] && source_branch=(--source-branch pr-testing --wait-until cloned)
+                  [ "$USE_PR_TESTING_BRANCH" = true ] && source_branch=(--source-branch pr-testing --wait-until docker-build)
                   jq '{ actors: (.functionallyChangedActors + .testChangedActors) }' affected.json \
                     | node "$SCRIPTS_PATH/run-with-apify-tokens.mjs" --tokens build \
                         apify-test-tools build --version-number 0.99 "${source_branch[@]}" \

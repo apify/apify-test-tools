@@ -1,12 +1,18 @@
 import type * as ApifyClientTypes from 'apify-client';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
-import { waitForBuildToClone, waitForBuildToSucceed } from '../../../bin/build-progress.js';
+import { waitForBuildToSucceed, waitForDockerBuildToStart } from '../../../bin/build-progress.js';
 import { logger } from '../../../bin/logger.js';
 
 const BUILD = { actorFullName: 'owner/actor', buildId: 'build-1', buildNumber: '0.99.7' };
 const SHA = '489ac08746cec45c880236d51bac85d596a9fdcf';
-const CLONED_LOG = `ACTOR: Cloning git@github.com:owner/repo.git\nACTOR: Cloned commit ID: ${SHA}\nACTOR: Cloned branch name: pr-testing\n`;
+// As the platform logs them, see the example in docs/specs/pr-testing-branch.md
+const CLONED_LOG =
+    'ACTOR: Cloning git@github.com:owner/repo.git\n' +
+    `ACTOR: Cloned commit ID: ${SHA}\n` +
+    'ACTOR: Cloned branch name: pr-testing\n' +
+    'ACTOR: Found input schema at default location INPUT_SCHEMA.json\n';
+const DOCKER_LOG = `${CLONED_LOG}ACTOR: Building container image (cache enabled).\n#1 [internal] load build definition\n`;
 
 type Poll = { status: string; log: string };
 
@@ -22,7 +28,7 @@ const fakeBuildClient = (polls: Poll[], finished?: Partial<ApifyClientTypes.Buil
         log: vi.fn(() => ({ get: async () => current()?.log ?? '' })),
         waitForFinish: vi.fn(async () => finished as ApifyClientTypes.Build),
     };
-    return client as typeof client & Parameters<typeof waitForBuildToClone>[0];
+    return client as typeof client & Parameters<typeof waitForDockerBuildToStart>[0];
 };
 
 const noSleep = { pollIntervalMs: 0, sleep: async () => undefined };
@@ -31,63 +37,88 @@ afterEach(() => {
     vi.restoreAllMocks();
 });
 
-describe('waitForBuildToClone', () => {
-    it('polls until the log names the cloned commit', async () => {
+describe('waitForDockerBuildToStart', () => {
+    it('polls until the Docker build starts, past the clone and the schema checks', async () => {
         const client = fakeBuildClient([
             { status: 'READY', log: '' },
             { status: 'RUNNING', log: 'ACTOR: Cloning git@github.com:owner/repo.git\n' },
             { status: 'RUNNING', log: CLONED_LOG },
+            { status: 'RUNNING', log: DOCKER_LOG },
         ]);
-        await waitForBuildToClone(client, BUILD, { expectedCommit: SHA, ...noSleep });
-        expect(client.get).toHaveBeenCalledTimes(3);
+        await waitForDockerBuildToStart(client, BUILD, { expectedCommit: SHA, ...noSleep });
+        expect(client.get).toHaveBeenCalledTimes(4);
     });
 
     it('accepts a short SHA on either side', async () => {
-        const client = fakeBuildClient([{ status: 'RUNNING', log: CLONED_LOG }]);
+        const client = fakeBuildClient([{ status: 'RUNNING', log: DOCKER_LOG }]);
         await expect(
-            waitForBuildToClone(client, BUILD, { expectedCommit: SHA.slice(0, 12), ...noSleep }),
+            waitForDockerBuildToStart(client, BUILD, { expectedCommit: SHA.slice(0, 12), ...noSleep }),
         ).resolves.toBeUndefined();
     });
 
-    it('fails when the build cloned another commit than the branch was at', async () => {
+    it('fails as soon as the build cloned another commit than the branch was at', async () => {
         const client = fakeBuildClient([{ status: 'RUNNING', log: CLONED_LOG }]);
         await expect(
-            waitForBuildToClone(client, BUILD, {
+            waitForDockerBuildToStart(client, BUILD, {
                 expectedCommit: 'f'.repeat(40),
                 sourceDescription: 'origin/pr-testing',
                 ...noSleep,
             }),
         ).rejects.toThrow(`built commit ${SHA}, but origin/pr-testing is at ${'f'.repeat(40)}`);
+        expect(client.get).toHaveBeenCalledTimes(1);
     });
 
     it('takes any commit without an expected one', async () => {
-        const client = fakeBuildClient([{ status: 'RUNNING', log: CLONED_LOG }]);
-        await expect(waitForBuildToClone(client, BUILD, noSleep)).resolves.toBeUndefined();
+        const client = fakeBuildClient([{ status: 'RUNNING', log: DOCKER_LOG }]);
+        await expect(waitForDockerBuildToStart(client, BUILD, noSleep)).resolves.toBeUndefined();
     });
 
-    it('fails, with the log, when the build ends before cloning', async () => {
+    it('fails, with the log, when a schema check fails the build before Docker starts', async () => {
         const error = vi.spyOn(logger, 'error').mockImplementation(() => undefined);
         const client = fakeBuildClient([
-            { status: 'RUNNING', log: '' },
-            { status: 'FAILED', log: 'ACTOR: Repository not found' },
+            { status: 'RUNNING', log: CLONED_LOG },
+            {
+                status: 'FAILED',
+                log: `${CLONED_LOG}ACTOR: Input schema is not valid (Field schema.properties is required)`,
+            },
         ]);
-        await expect(waitForBuildToClone(client, BUILD, { expectedCommit: SHA, ...noSleep })).rejects.toThrow(
-            'ended with status FAILED before cloning the source',
+        await expect(waitForDockerBuildToStart(client, BUILD, { expectedCommit: SHA, ...noSleep })).rejects.toThrow(
+            'ended with status FAILED before its Docker build started',
         );
-        expect(error).toHaveBeenCalledWith(expect.stringContaining('Repository not found'));
+        expect(error).toHaveBeenCalledWith(expect.stringContaining('Input schema is not valid'));
     });
 
-    it('passes with a warning when a succeeded build never logged the commit', async () => {
+    it('fails when the build ends before cloning', async () => {
+        vi.spyOn(logger, 'error').mockImplementation(() => undefined);
+        const client = fakeBuildClient([{ status: 'FAILED', log: 'ACTOR: Repository not found' }]);
+        await expect(waitForDockerBuildToStart(client, BUILD, noSleep)).rejects.toThrow('ended with status FAILED');
+    });
+
+    it('passes with a warning when the Docker build started without the commit in the log', async () => {
+        const warn = vi.spyOn(logger, 'warn').mockImplementation(() => undefined);
+        const client = fakeBuildClient([
+            { status: 'RUNNING', log: 'ACTOR: Building container image (cache enabled).' },
+        ]);
+        await expect(
+            waitForDockerBuildToStart(client, BUILD, { expectedCommit: SHA, ...noSleep }),
+        ).resolves.toBeUndefined();
+        expect(warn).toHaveBeenCalledWith(expect.stringContaining('could not be checked'));
+    });
+
+    it('passes with warnings when a succeeded build logged neither line', async () => {
         const warn = vi.spyOn(logger, 'warn').mockImplementation(() => undefined);
         const client = fakeBuildClient([{ status: 'SUCCEEDED', log: 'a log in another format' }]);
-        await expect(waitForBuildToClone(client, BUILD, { expectedCommit: SHA, ...noSleep })).resolves.toBeUndefined();
+        await expect(
+            waitForDockerBuildToStart(client, BUILD, { expectedCommit: SHA, ...noSleep }),
+        ).resolves.toBeUndefined();
         expect(warn).toHaveBeenCalledWith(expect.stringContaining('could not be checked'));
+        expect(warn).toHaveBeenCalledWith(expect.stringContaining('without logging its Docker build'));
     });
 
     it('fails when the build is gone', async () => {
         const client = fakeBuildClient([{ status: 'RUNNING', log: '' }]);
         client.get.mockResolvedValueOnce(undefined as unknown as ApifyClientTypes.Build);
-        await expect(waitForBuildToClone(client, BUILD, noSleep)).rejects.toThrow('no longer exists');
+        await expect(waitForDockerBuildToStart(client, BUILD, noSleep)).rejects.toThrow('no longer exists');
     });
 });
 

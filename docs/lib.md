@@ -29,9 +29,24 @@ Actor is listed there. [`test`](cli.md#running-tests-test) sets it from its inpu
 | `buildNumber`     | The build to test. Without it, the Actor's tests run on its default build                         |
 | `buildId`         | The build whose input schema [`prefilledInput`](#runoptions) reads. Without it, the default build |
 | `testTokenEnvVar` | Name of the environment variable holding the token the Actor's tests run with                     |
+| `finished`        | `false` for a build that was still running, see below                                             |
 
 `test` fills in `testTokenEnvVar` from the Actor's `testTokenEnvVar` in `apify-test-tools.config.json`. If an entry has
 no `testTokenEnvVar`, or the variable isn't set, that Actor's tests fail. The other Actors' tests still run.
+
+### Builds that are still running (`finished: false`)
+
+An entry with `"finished": false`, as [`build --wait-until docker-build`](cli.md#returning-once-the-docker-builds-start---wait-until-docker-build)
+prints them, is a build that was still running when the tests started. Each of that Actor's tests first waits for it,
+so the tests of other Actors start right away, and each Actor's tests start as soon as its own build is done:
+
+- Under [`test`](cli.md#running-tests-test), the tests read the build's result from a file `test` writes into the folder
+  in `APIFY_TEST_TOOLS_BUILD_STATUS_DIR`. Only `test` asks the platform, however many test files wait.
+- Without it, e.g. when you run Vitest yourself, each test file asks the platform once, with the Actor's test token.
+
+The wait is once per Actor and test file. If the build doesn't succeed, every test of the Actor fails with its status,
+retries included. A test's `timeout` starts once the build has succeeded, so the wait doesn't eat into it; it waits
+up to 60 minutes for the build.
 
 ## `describe(name, fn, options?)`
 

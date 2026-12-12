@@ -414,8 +414,17 @@ config for it, so the config file must exist. An Actor that isn't in the config,
 warning, and only its own tests fail.
 
 A build listed with `"finished": false`, as [`build --wait-until docker-build`](#returning-once-the-docker-builds-start---wait-until-docker-build)
-prints them, is waited for first, with the Actor's test token. If one doesn't succeed, or the token is missing or can't
-read the build, no test runs and the report fails with the reason.
+prints them, is still running. `test` waits for it with the Actor's test token, and how depends on the repository's
+installed `@apify/test-tools`:
+
+- A lib that [can wait](lib.md#builds-that-are-still-running-finished-false) gets the build as it is. Vitest starts at
+  once, and each Actor's tests start once its own build has succeeded. `test` watches the builds meanwhile and writes
+  each result to a file the tests read, so they don't ask the platform themselves.
+- An older lib, or one the tests import by path, gets the build only once it has succeeded: `test` waits for all of
+  them before starting Vitest.
+
+Either way, a build that doesn't succeed fails the report, with the end of its log in the output, also when no test of
+its Actor ran. A missing test token, or one that can't read the build, fails it the same way.
 
 `test` passes the Actors to Vitest as `ACTOR_BUILDS`, each with its `testTokenEnvVar`, replacing any `ACTOR_BUILDS` in
 its own environment. It needs `vitest` installed in the repository, and fails if the repository has `@apify/test-tools`

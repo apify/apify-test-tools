@@ -111,6 +111,17 @@ export const waitForDockerBuildToStart = async (
     }
 };
 
+/** A build that ended without succeeding, or couldn't be read (status `NOT-FOUND`). */
+export class BuildDidNotSucceedError extends Error {
+    constructor(
+        message: string,
+        readonly status: string,
+    ) {
+        super(message);
+        this.name = 'BuildDidNotSucceedError';
+    }
+}
+
 /**
  * Waits until the build finishes, for builds that `build --wait-until docker-build` printed before they had. Fails unless
  * it succeeded.
@@ -122,14 +133,18 @@ export const waitForBuildToSucceed = async (
     logger.info(`[${actorFullName}]: Waiting for build ${buildNumber} to finish`);
     const build = await buildClient.waitForFinish();
     if (!build) {
-        throw new Error(
+        throw new BuildDidNotSucceedError(
             `[${actorFullName}]: Can't read build ${buildNumber} (${buildId}) to wait for it. The token the tests run ` +
                 'with must be able to read the builds of the Actor.',
+            'NOT-FOUND',
         );
     }
     if (build.status !== 'SUCCEEDED') {
         logger.error(await fetchBuildLogTail(buildClient, actorFullName));
-        throw new Error(`[${actorFullName}]: Build ${buildNumber} (${buildId}) ended with status ${build.status}.`);
+        throw new BuildDidNotSucceedError(
+            `[${actorFullName}]: Build ${buildNumber} (${buildId}) ended with status ${build.status}.`,
+            build.status,
+        );
     }
     logger.info(`[${actorFullName}]: Build ${buildNumber} succeeded`);
 };

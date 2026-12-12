@@ -94,6 +94,20 @@ const buildOptions = {
     },
 } as const satisfies Record<string, Options>;
 
+/**
+ * Build from a fixed branch rather than the checked-out one, e.g. pr-testing, where the PR workflow copies each PR's
+ * code. The version must already exist, and once it builds from the branch, the build needs no permission to change
+ * the Actor. The branch must hold the checked-out code.
+ */
+const sourceBranchOptions = {
+    'source-branch': {
+        type: 'string',
+        describe:
+            'Build from this branch of the remote instead of the checked-out one. origin/<branch> must hold the ' +
+            'checked-out code, and the version must already exist',
+    },
+} as const satisfies Record<string, Options>;
+
 /** For the commands that build a version other than the default one, see assertEnvVarsMatchDefaultVersion. */
 const envVarsSyncOptions = {
     'require-env-vars-in-sync': {
@@ -224,7 +238,13 @@ await yargs()
         'build',
         'Build the Actors listed on stdin, as {"actors": [{"actorFullName": ...}]}, from the checked-out branch. ' +
             'An Actor listed with a "build" (from testChangedActors of get-affected-actors) reuses it while it exists',
-        (y) => y.options(buildOptions).options(repoUrlOptions).options(envVarsSyncOptions).options(dryRunOptions),
+        (y) =>
+            y
+                .options(buildOptions)
+                .options(repoUrlOptions)
+                .options(sourceBranchOptions)
+                .options(envVarsSyncOptions)
+                .options(dryRunOptions),
         async (args) => {
             const input = parseBuildInput(await readStdin());
             const names = input.actors.map(({ actorFullName }) => actorFullName);
@@ -236,6 +256,7 @@ await yargs()
                 actorConfigs,
                 versionNumber: args.versionNumber,
                 repoUrl: args.repoUrl,
+                sourceBranch: args.sourceBranch,
                 dryRun: args.dryRun,
                 requireEnvVarsInSync: args.requireEnvVarsInSync,
             });

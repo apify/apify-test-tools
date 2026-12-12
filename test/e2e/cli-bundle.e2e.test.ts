@@ -146,7 +146,13 @@ describe.runIf(token)('CLI bundle against real Actors', { timeout: 2 * 60_000 },
         expect(JSON.parse(stdout)).toEqual({
             dryRun: true,
             builds: [
-                { actorFullName: ACTORS[0], versionNumber: '0.99', gitRepoUrl: `${REPO_URL}#feature:actors/dummy-1` },
+                {
+                    actorFullName: ACTORS[0],
+                    versionNumber: '0.99',
+                    gitRepoUrl: `${REPO_URL}#feature:actors/dummy-1`,
+                    // Depends on what the sandbox's 0.99 points at from earlier runs
+                    updatesVersion: expect.any(Boolean),
+                },
             ],
         });
     });

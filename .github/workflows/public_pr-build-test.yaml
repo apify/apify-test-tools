@@ -18,6 +18,13 @@ on:
                 type: boolean
                 default: true
                 required: false
+            # Opt-in: copy the PR code to the fixed pr-testing branch and build 0.99 from there, so the build tokens
+            # only need the BUILD permission. Needs `contents: write` and `actions: read` on the calling job. See
+            # "Building from pr-testing" in docs/workflows.md.
+            use-pr-testing-branch:
+                type: boolean
+                default: false
+                required: false
         # Every secret is optional. The ones this workflow reads are declared by name. The secrets that
         # apify-test-tools.config.json names (each Actor's `buildTokenEnvVar` and `testTokenEnvVar`) differ per repo,
         # so they come packed in CONFIG_SECRETS. See the Secrets section of docs/workflows.md.
@@ -40,10 +47,10 @@ jobs:
     platformTest:
         if: ${{ !inputs.skip-platform-tests }}
         runs-on: ubuntu-latest
-        # Only reads the repository. Without this the job gets whatever the caller's token can do, which can be
-        # write access to everything
-        permissions:
-            contents: read
+        # No `permissions` here, unlike the other jobs: with use-pr-testing-branch this job pushes to pr-testing,
+        # which needs `contents: write` and `actions: read`. A job's permissions can't depend on an input, and asking
+        # for more than the caller grants fails the whole run at startup, so it takes what the caller grants. Only
+        # the publish step gets the token, and the checkout doesn't keep it.
         steps:
             # Installs no dependencies yet: finding the affected Actors and building them need only the bundled CLI,
             # so they run before any install script, and the build tokens never share the job with dependency code
@@ -73,6 +80,7 @@ jobs:
             # Needs no tokens, it only reads git and apify-test-tools.config.json. The setup action checks out
             # the PR branch itself (not GitHub's merge commit), so the range ends at the branch's HEAD.
             - name: Find affected Actors
+              id: affected
               env:
                   # Branch names are attacker-controlled on fork PRs, so they reach the script as
                   # environment variables rather than being interpolated into it.
@@ -85,6 +93,19 @@ jobs:
                   # Actors with only test changes get the build that runs their tests in testChangedActors: the
                   # default build, or the build an earlier run of this PR made and stored in pr-builds.json
                   apify-test-tools get-affected-actors "${args[@]}" --stored-builds pr-builds.json > affected.json
+                  echo "needs-build=$(jq '(.functionallyChangedActors + .testChangedActors) | length > 0' affected.json)" >> "$GITHUB_OUTPUT"
+
+            # With use-pr-testing-branch, copies the PR's code to pr-testing once no other run builds from it, see
+            # publish-pr-testing.mjs. The only step that gets the GitHub token, and it runs before any dependency is
+            # installed. Skipped when there is nothing to build, so such a run never waits for the lock nor takes it.
+            # Fork PRs get a read-only token and no secrets, so they can't publish nor build, as before.
+            - name: Publish to the pr-testing branch
+              if: inputs.use-pr-testing-branch && github.event.pull_request.head.repo.full_name == github.repository && steps.affected.outputs.needs-build == 'true'
+              env:
+                  GITHUB_TOKEN: ${{ github.token }}
+                  PR_NUMBER: ${{ github.event.pull_request.number }}
+                  SCRIPTS_PATH: ${{ steps.setup.outputs.scripts-path }}
+              run: node "$SCRIPTS_PATH/publish-pr-testing.mjs"
 
             # Functional changes are built into the test version 0.99 that users never run. Actors with only test
             # changes reuse the build listed with them while it still exists, and are built otherwise. Cosmetic-only
@@ -92,17 +113,22 @@ jobs:
             # run-with-apify-tokens.mjs reads the build token names from apify-test-tools.config.json
             # and hands the build those secrets and nothing else, so the tokens stay in this one command instead of the whole job.
             # The library never sees secrets it doesn't need
-            - name: Build
+            # With use-pr-testing-branch, 0.99 builds from pr-testing as it is, and other PRs wait until this step
+            # ends to publish there (publish-pr-testing.mjs looks for this step by its name)
+            - name: ${{ inputs.use-pr-testing-branch && 'Build (holds the pr-testing lock)' || 'Build' }}
               # bash rather than the default shell, for pipefail
               shell: bash
               env:
                   CONFIG_SECRETS: ${{ secrets.CONFIG_SECRETS }}
                   SCRIPTS_PATH: ${{ steps.setup.outputs.scripts-path }}
                   REQUIRE_ENV_VARS_IN_SYNC: ${{ inputs.require-env-vars-in-sync }}
+                  USE_PR_TESTING_BRANCH: ${{ inputs.use-pr-testing-branch }}
               run: |
+                  source_branch=()
+                  [ "$USE_PR_TESTING_BRANCH" = true ] && source_branch=(--source-branch pr-testing)
                   jq '{ actors: (.functionallyChangedActors + .testChangedActors) }' affected.json \
                     | node "$SCRIPTS_PATH/run-with-apify-tokens.mjs" --tokens build \
-                        apify-test-tools build --version-number 0.99 \
+                        apify-test-tools build --version-number 0.99 "${source_branch[@]}" \
                         --require-env-vars-in-sync="$REQUIRE_ENV_VARS_IN_SYNC" \
                     | tee builds.json
 

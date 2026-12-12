@@ -184,8 +184,8 @@ again:
 
 ## Building Actors (`build`)
 
-`build` builds exactly the Actors given on stdin, from the checked-out branch as it is on the remote, and prints the
-builds. It doesn't look at git history: you pick the Actors, usually from the output of
+`build` builds exactly the Actors given on stdin, from the checked-out branch as it is on the remote (or from
+`--source-branch`), and prints the builds. It doesn't look at git history: you pick the Actors, usually from the output of
 [`get-affected-actors`](#finding-affected-actors-get-affected-actors). An Actor listed twice is built once, so the
 lists of `get-affected-actors` can be joined without removing duplicates. A detached `HEAD` is an error, since there is
 no branch to build from.
@@ -227,6 +227,7 @@ its own (the default shell has no `pipefail`).
 | ---------------------------- | ------------------- | ------------------------------------------------------------------------------------------------------------------------------------------- |
 | `--version-number`           | required            | Version to build, as `<major>.<minor>` like `0.99`, or `default` for each Actor's default version (the one its default build tag points to) |
 | `--repo-url`                 | the `origin` remote | Repository to build from, see [Repository check](#repository-check)                                                                         |
+| `--source-branch`            | the checked-out one | Branch to build from, see [Building from a fixed branch](#building-from-a-fixed-branch---source-branch)                                     |
 | `--require-env-vars-in-sync` | `false`             | Fail unless the built version's env var names match the default version's, see [Env var check](#env-var-check)                              |
 | `--dry-run`                  | `false`             | See [Dry runs](#dry-runs---dry-run)                                                                                                         |
 
@@ -246,6 +247,11 @@ keep running the previous build. Builds always use the Docker cache.
 
 Every Actor needs a build under its default build tag, built from a Git repository version that points to this
 repository. Build it once manually on the platform before the first run.
+
+Before building, `build` points the version's Git URL at the branch it builds, unless the version already points there
+(in any URL form). Changing a version needs a token that can change the Actor. Building a version that already points
+at the right branch needs only the BUILD permission, so a release from `master` can run with a build-only token. When
+the token can't change the version, `build` fails with a message saying how to point it there.
 
 ### Repository check
 
@@ -268,6 +274,21 @@ default version has some, first create the test version on the platform with the
 The CLI leaves the check off by default, so a one-off build (for example, of a debug branch) isn't held up by it.
 [`public_pr-build-test.yaml`](workflows.md#public_pr-build-testyaml) turns it on by default; set its
 `require-env-vars-in-sync` input to `false` to turn it off.
+
+### Building from a fixed branch (`--source-branch`)
+
+`--source-branch <branch>` builds from that branch of the remote instead of the checked-out one. That's how
+[`public_pr-build-test.yaml`](workflows.md#building-from-pr-testing-opt-in) builds `0.99` from `pr-testing`. Before
+building, it checks that:
+
+- `origin/<branch>` holds the checked-out code: its files are `HEAD`'s, or `HEAD`'s without `.github/`, as the PR
+  workflow publishes them. Otherwise the build wouldn't contain the code the tests then check. Fetch or push the branch
+  first.
+- The version exists. Creating it would leave out its env vars and build tag, which `build` doesn't set.
+- A version other than the default one doesn't have the default build tag (usually `latest`). Otherwise every build of
+  it would go to users.
+
+With these, a detached `HEAD` is fine.
 
 ## Build from local source (`build-from-local`)
 

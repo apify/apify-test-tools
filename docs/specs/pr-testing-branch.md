@@ -1,6 +1,6 @@
 # Spec: Build PRs from a fixed `pr-testing` branch
 
-Status: draft
+Status: draft. Opt-in on `workflows-v1`, see [Opt-in](#opt-in). Default from `workflows-v2`.
 
 ## Problem
 
@@ -21,7 +21,77 @@ CI only starts builds. Every Apify token CI uses needs just the Actor **BUILD** 
 
 Builds still come from GitHub, the same way prod builds do.
 
+## Opt-in
+
+`@workflows-v1` moves on every master push (see CONTRIBUTING.md, Versioning and releases), so whatever we merge reaches every caller at once. Everything below has to be additive: a caller that changes nothing gets today's behaviour, step for step.
+
+### The switch
+
+There's one switch per repo: a boolean input on `public_pr-build-test.yaml`, plus the permissions to go with it.
+
+```yaml
+jobs:
+    test:
+        # Only needed with use-pr-testing-branch
+        permissions:
+            contents: write # push pr-testing
+            actions: read # read the lock holder's run
+        uses: apify/apify-test-tools/.github/workflows/public_pr-build-test.yaml@workflows-v1
+        with:
+            use-pr-testing-branch: true
+        secrets:
+            CONFIG_SECRETS: ... # can now be BUILD-only tokens
+```
+
+The input is a boolean, not a branch name. The branch is always `pr-testing`, so a typo or a bad copy-paste can't force-push PR code to `master` with a write token.
+
+| `use-pr-testing-branch` | `false` (default)                   | `true`                                                     |
+| ----------------------- | ----------------------------------- | ---------------------------------------------------------- |
+| checkout                | as today                            | `persist-credentials: false`                               |
+| publish + lock step     | not run                             | runs after checkout, before install                        |
+| `build` call            | `--version-number 0.99`, as today   | `--version-number 0.99 --source-branch pr-testing`         |
+| `0.99` source           | rewritten to the PR branch each run | fixed to `#pr-testing`, rewritten only if it's wrong       |
+| Apify token             | write                               | BUILD-only is enough                                       |
+| GitHub token            | whatever the caller gives, unused   | `contents: write` + `actions: read`, used by one step only |
+
+### Why the permissions live in the caller
+
+The reusable workflow can't declare `permissions: contents: write` on its `platformTest` job. A job-level `permissions` block is static, not conditional on an input, and GitHub fails the whole run at startup when a nested job asks for more than the caller granted. That would break every caller that doesn't opt in. So `platformTest` declares nothing and uses what the caller grants.
+
+When the switch is on and the grant is missing, the publish step fails with: "use-pr-testing-branch needs `contents: write` and `actions: read` on the calling job". A missing grant shows up as a 403 on the first API call or push.
+
+`unitTest` can declare `permissions: contents: read` today. That only ever narrows the token, so it's safe for everyone.
+
+### What else changes, and why it's safe for v1
+
+- **CLI `build --source-branch <branch>`:** a new flag. Without it, `build` does exactly what it does today. With it, see 5.
+- **CLI `setup-test-version`:** a new command. It does nothing unless someone runs it.
+- **`build` skips `version.update` when the version already has the URL it would set.** Rewriting a version with the same values changes nothing, so this is safe for everyone, and it's what lets master's CI run with a BUILD-only token: the default version already points at `#master`. There's no switch on the master workflow. A repo swaps the token, and if the URL is wrong, the build fails with a clear error instead of a bare 403.
+- **Composite action `checkout-restore-dependencies`:** new optional inputs `publish-pr-testing` and `github-token`. Unset, the action runs exactly as today, `persist-credentials` included.
+- **Guard for local builds:** today a developer's `build --version-number 0.99` without `--source-branch` repoints `0.99` to their own branch. If `0.99` currently points at `#pr-testing`, it now refuses and asks for `--source-branch pr-testing` or `build-from-local`. This only triggers in repos that opted in.
+
+### Opting in
+
+For each repo:
+
+1. Run `setup-test-version` locally with a write token. This repoints `0.99`, sets its build tag and env vars, and creates `pr-testing`.
+2. Add the ruleset exception for `pr-testing`, if the repo has a ruleset covering all branches.
+3. Set `use-pr-testing-branch: true` and the permissions in the PR caller. Merge, and check one PR.
+4. Swap the build tokens in `CONFIG_SECRETS` for BUILD-only ones, in both the PR caller and the master caller.
+
+Step 4 comes last on purpose. Until then, a write token still works in either mode, and in the new mode `build` fixes a wrong `0.99` URL by itself.
+
+### Opting out
+
+Set the input back to `false` and give the PR caller a write token again. The next PR run repoints `0.99` to its branch, as today. `pr-testing` can then be deleted.
+
+### `workflows-v2`
+
+The input defaults to `true`, or goes away, and the version-rewriting path in the PR workflow is removed. Callers still on `@workflows-v1` keep working, because a major tag freezes where it is.
+
 ## The PR job, step by step
+
+With `use-pr-testing-branch: true`:
 
 ```
 checkout (persist-credentials: false)
@@ -46,14 +116,9 @@ Yes, the token reaches only the step we pass it to:
 - `$GITHUB_PATH` can put a fake `git` or `gh` first.
 - `.git/hooks/pre-push` runs on `git push`.
 
-That's why publishing comes before installing, and why the lock is released without a token (see 2). The setup action `checkout-restore-dependencies` gets an optional publish step between checkout and install, with the token as an explicit input.
+That's why publishing comes before installing, and why the lock is released without a token (see 2). The setup action `checkout-restore-dependencies` gets an optional publish step between checkout and install, with the token as an explicit input. The caller grants the permissions, see [Opt-in](#opt-in).
 
-Permissions the caller grants to the job that calls the reusable workflow:
-
-- `contents: write`, to push `pr-testing`;
-- `actions: read`, for the lock.
-
-Fork PRs get no secrets and a read-only token, as today, so they can't publish. Their platform tests are already skipped.
+Fork PRs get no secrets and a read-only token. The publish step is skipped for them, and the build then fails on the missing Apify token, as it does today.
 
 ## 2. Lock
 
@@ -140,19 +205,25 @@ Re-run it when:
 
 CI catches both cases (see 5).
 
-## 5. CLI: `build` stops updating versions
+## 5. CLI: `build --source-branch`
 
-`build` no longer calls `version.update`. Before it starts a build, it checks the version, and fails with "run `setup-test-version`" if:
+The flag means: "build this version from `<origin>#<branch>[:folder]`, not from the checked-out branch".
 
-- the version doesn't exist;
-- its `gitRepoUrl` isn't the expected `<origin>#<branch>[:folder]`. The branch is `pr-testing` for `0.99` (`--source-branch`, name to be decided) and the checked-out default branch for `default`;
-- for `0.99`, its build tag is the Actor's default build tag.
+`build` compares the version's `gitRepoUrl` with the URL it expects:
+
+- **The same:** no `version.update`, just the build. This is the normal case, and a BUILD-only token is enough. Without the flag, the same skip applies to the default version on master (see [Opt-in](#opt-in)).
+- **Different:** it updates the version, as today. That needs a write token. With a BUILD-only token, the 403 becomes "`0.99` of <Actor> points at <url>, run `setup-test-version`".
+
+With the flag, `build` also fails if:
+
+- the version doesn't exist, because only `setup-test-version` creates it, with the right build tag and env vars;
+- its build tag is the Actor's default build tag.
 
 Other `build` behaviour:
 
 - The env var sync check stays as it is.
 - In the PR flow, `build` checks that the tip of `pr-testing` has the `PR-Head` of the commit being tested. This is a cheap guard against lock bugs and manual pushes.
-- The PR flow no longer needs `getCurrentBranch`, so a detached HEAD works.
+- With the flag, `build` doesn't need `getCurrentBranch`, so a detached HEAD works.
 
 Nothing else changes:
 
@@ -166,7 +237,7 @@ Builds are immutable, so reusing them stays safe.
 
 ## 6. Tokens
 
-Every Apify token CI uses becomes a BUILD-only scoped token. `CONFIG_SECRETS` maps token names to values in the caller, so `apify-test-tools.config.json` doesn't change; each repo only swaps the secret values.
+Once a repo has opted in, every Apify token its CI uses can be a BUILD-only scoped token. `CONFIG_SECRETS` maps token names to values in the caller, so `apify-test-tools.config.json` doesn't change; each repo only swaps the secret values.
 
 ## 7. Smaller items
 
@@ -178,20 +249,25 @@ Every Apify token CI uses becomes a BUILD-only scoped token. `CONFIG_SECRETS` ma
 
 ## Rollout
 
-1. **Spike** in one test repo:
+1. **Spike** in [testing-repo-for-github-actions](https://github.com/apify-store/testing-repo-for-github-actions), the e2e fixture repo:
     - a BUILD-only token can build and run `delete-old-builds`;
     - the lock works with two PRs started together and with a cancelled run;
-    - the stripped commit builds the same as the PR branch.
-2. **CLI:** add `setup-test-version` and change `build` to never update, with unit tests for the URL, build tag and trailer checks.
-3. **Workflows:** add an opt-in input, `pr-testing-branch: ''`. Empty keeps today's behaviour. The master workflow needs no input: once `setup-test-version` has run, the URL check passes.
-4. **Migrate the repos one by one:**
-    1. Run `setup-test-version`.
-    2. Swap to BUILD-only tokens.
-    3. Grant `contents: write` and `actions: read` in the caller.
-    4. Add the ruleset exception.
-5. **Make the new flow the default** in the next major release and remove the version-updating path.
+    - the stripped commit builds the same as the PR branch;
+    - a caller that doesn't grant `contents: write` and doesn't set the input still runs as today.
+2. **CLI**, all additive:
+    - `setup-test-version`;
+    - `build --source-branch`;
+    - skip `version.update` when the URL already matches;
+    - the guard for local builds.
+
+    Unit tests cover the URL, build tag and trailer checks, and an e2e case covers the new mode.
+
+3. **Workflows:** add the `use-pr-testing-branch` input, defaulting to `false`, and the composite action inputs. Document it in `docs/workflows.md` as an opt-in section with the steps from [Opting in](#opting-in).
+4. **Opt in** a couple of repos by hand, then announce it.
+5. **`workflows-v2`:** make it the default and remove the version-rewriting path.
 
 ## Open questions
 
 - Are a 60 min lock wait limit and a 30 s poll right?
 - What should the `--source-branch` flag be called?
+- Should the opt-in be announced per team, or should we migrate the repos ourselves, since every repo needs a person with a write token for `setup-test-version` anyway?

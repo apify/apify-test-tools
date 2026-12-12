@@ -4,153 +4,194 @@ Status: draft
 
 ## Problem
 
-`public_pr-build-test.yaml` builds each PR into version `0.99`. To do that, `build` calls `actorClient.version('0.99').update({ gitRepoUrl: '<repo>#<pr-branch>[:folder]' })` before `actorClient.build('0.99')` (`bin/build.ts`, `createVersionAndBuild`). Changing a version's source needs Actor **write** permission, so every repo hands the PR workflow an Apify token that can also change Actor settings, versions, env vars and build tags. That workflow is also the one that runs PR code.
+`public_pr-build-test.yaml` builds each PR into version `0.99`. To do that, `build` calls `actorClient.version('0.99').update({ gitRepoUrl: '<repo>#<pr-branch>[:folder]' })` before `actorClient.build('0.99')` (`bin/build.ts`, `createVersionAndBuild`). Changing a version's source needs Actor **write** permission, so every repo hands its CI an Apify token that can change Actor settings, versions, env vars and build tags.
+
+The master workflow does the same for the default version. It also rewrites `gitRepoUrl`, even though the URL is already `#master`.
 
 ## Proposal
 
-Every Actor's `0.99` version points at a fixed branch once, for good: `<repo>#pr-testing[:folder]`. The PR workflow copies the PR's code onto `pr-testing` and starts a build of `0.99`. It never changes the version, so the Apify token only needs to read the Actor and build it.
+Every version that CI builds points at a fixed branch, set once and never changed by CI:
+
+| Version          | Source                       | Who moves the branch                            |
+| ---------------- | ---------------------------- | ----------------------------------------------- |
+| default (prod)   | `<repo>#master[:folder]`     | merges, as today                                |
+| `0.99` (testing) | `<repo>#pr-testing[:folder]` | the PR workflow, which copies the PR code there |
+
+CI only starts builds. Every Apify token CI uses needs just the Actor **BUILD** permission, plus reading the Actor and its builds. That covers `delete-old-builds` too. No CI token can change Actor settings any more.
+
+Builds still come from GitHub, the same way prod builds do.
+
+## The PR job, step by step
 
 ```
-prepare ──► publish ──► build ──┬──► test
-(no secrets) (GitHub     (Apify   └──► release-lock
-             write)      build             (GitHub write, always())
-                         token)
+checkout (persist-credentials: false)
+publish to pr-testing (acquire lock + push)    <- the only step with GITHUB_TOKEN, before any PR code runs
+install dependencies (npm ci / pnpm install)
+find affected Actors
+Build 0.99 (holds pr-testing)                  <- Apify BUILD token; the lock is released when this step ends
+test                                           <- tests run on build IDs, so they don't need the lock
+store last validated commit
 ```
 
-## Implications
+## 1. GitHub token: passed explicitly, to one step
 
-### 1. Two PRs can't share one branch at the same time (needs a lock)
+Yes, the token reaches only the step we pass it to:
 
-This is the main new problem. PR A pushes to `pr-testing` and starts its build. If PR B pushes before A's build has cloned the repo, A's build contains B's code and A's tests run against the wrong code. Builds can queue, so the time before the clone isn't bounded.
+- `actions/checkout` runs with `persist-credentials: false`, so the token isn't written to `.git/config`.
+- `GITHUB_TOKEN` isn't in a step's environment unless we put it there. The publish step gets it with `env: GH_TOKEN: ${{ github.token }}`, and no other step does.
 
-(The race already exists today, in a smaller window: A updates `0.99` to `#branch-a`, B updates it to `#branch-b`, then A starts its build and gets B's code. The lock fixes both.)
+**The publish step must run before anything from the PR's dependency tree.** Once `npm ci` has run, a postinstall script can take over every later step in the job, with no token in sight:
 
-The lock is held from the push until all of the run's builds have finished. Tests run on fixed build IDs, so they don't need the lock.
+- `$GITHUB_ENV` can set `LD_PRELOAD`, `NODE_OPTIONS` or `GIT_*` variables.
+- `$GITHUB_PATH` can put a fake `git` or `gh` first.
+- `.git/hooks/pre-push` runs on `git push`.
 
-Options:
+That's why publishing comes before installing, and why the lock is released without a token (see 2). The setup action `checkout-restore-dependencies` gets an optional publish step between checkout and install, with the token as an explicit input.
 
-- **A. Lock ref via the GitHub API (recommended).** To acquire, create `refs/locks/pr-testing` with `POST /git/refs`. That call is atomic and returns 422 when the ref already exists. The ref points at a commit whose message holds the run URL and a timestamp. Waiters poll every ~15 s. A lock older than 60 min counts as stale and is taken over. To release, delete the ref in a job that runs under `if: always()`.
-- **B. A repo-wide `concurrency` group on the build job.** Trivial to set up, but GitHub keeps only one pending job per group: when a third run arrives, the waiting one is **cancelled** and that PR's check fails. That's fine for a repo with few PRs and annoying for a busy monorepo. It could be a first step before A.
+Permissions the caller grants to the job that calls the reusable workflow:
 
-As a tripwire against bugs and manual pushes: after the builds finish, check that `pr-testing` still points at this run's commit, and fail if it doesn't.
+- `contents: write`, to push `pr-testing`;
+- `actions: read`, for the lock.
 
-### 2. GitHub token needs `contents: write` (scope it to one job)
+Fork PRs get no secrets and a read-only token, as today, so they can't publish. Their platform tests are already skipped.
 
-You're right for the PR author: whoever can trigger this workflow with secrets has a branch in the repo, so they can already write. Fork PRs get no secrets and only a read-only token, the same as today.
+## 2. Lock
 
-The risk is code running inside the job: dependencies (postinstall, a compromised package) and the repo's test imports. Today `actions/checkout` keeps the token in `.git/config` (`persist-credentials` defaults to true), so with `contents: write` any later step could push to unprotected branches, move tags or rewrite `pr-testing` under another PR.
+Two PRs can't use `pr-testing` at once. If PR B pushes before PR A's build has cloned the repo, A's build contains B's code. The race exists today too, between `version.update` and `build`.
 
-Mitigations:
+**The tip of `pr-testing` is the lock.** Each commit the PR workflow pushes there carries the run that pushed it:
 
-- Put the write token in its own `publish` job that does no checkout and no `npm ci`. It only calls the GitHub API. Every other job keeps `contents: read`.
-- Step-level scoping isn't a hard boundary. Any step can poison `$GITHUB_PATH` or `node_modules/.bin` for later steps, so only a job boundary isolates a secret. (This also applies to today's Apify build token, which shares a job with `npm ci`. That's out of scope here, but worth knowing.)
-- Callers have to grant `permissions: contents: write` to the job that calls the reusable workflow, because a reusable workflow can't raise its permissions above the caller's. Each job inside the reusable workflow then declares its own narrower `permissions`.
+```
+pr-testing: org/repo#123 @ 3f2a9c1
 
-### 3. Pushing workflow files with `GITHUB_TOKEN` may be refused
+PR-Head: 3f2a9c1...
+Run: 1234567890/1
+```
 
-GitHub refuses a ref update from an app token when it changes `.github/workflows/*` and the token lacks the `workflows` permission, which `GITHUB_TOKEN` can't get. A PR that touches workflows would then fail to publish. **To verify in a spike.**
+`Run` is `<run_id>/<run_attempt>`. The attempt matters: without it, a re-run would see its own earlier commit and wait for itself.
 
-The fix, which is worth doing either way: `pr-testing` never contains `.github/`. The `publish` job builds a synthetic commit through the Git Data API:
+**The lock is held** while that run attempt still has a job whose step `Build 0.99 (holds pr-testing)` hasn't completed:
 
-1. Tree = the PR head's tree with `.github` removed.
-2. Commit = that tree. The parent is the previous `pr-testing`, and the message has trailers `PR: #123` and `PR-Head: <sha>`.
-3. `PATCH /git/refs/heads/pr-testing` with `force: true`.
+```
+GET /repos/{owner}/{repo}/actions/runs/{run_id}/attempts/{attempt}/jobs   (actions: read)
+held = any job that is not completed and has that step with status != completed
+```
 
-No checkout is needed. Actor builds don't read `.github/`. The `build` step checks that the `PR-Head` trailer equals the commit it's testing.
+**To acquire,** loop:
 
-Pushes made with `GITHUB_TOKEN` don't trigger `on: push` workflows, so `pr-testing` doesn't set off `public_push-build-latest.yaml`.
+1. `git fetch origin pr-testing`, then read `Run:` from the tip. A missing trailer means free, for example on the commit `setup-test-version` created.
+2. If the lock is held, wait 30 s and go back to 1. After 60 min, give up with an error that names the holder's run URL.
+3. If it's free, push with `git push --force-with-lease=pr-testing:<tip seen in 1> origin <new>:pr-testing`. This is an atomic compare-and-swap: if another run pushed first, the push is rejected and the loop goes back to 1.
 
-### 4. Pre-create `0.99` (a CLI command, not a loose script)
+**To release, do nothing.** The lock is free as soon as the holder's Build step finishes: succeeded, failed, skipped or cancelled. A killed runner or a cancelled run ends its job too. So there's:
 
-Most Actors already have a `0.99`, pointing at whichever branch was tested last. So this step mostly repoints existing versions, and only sometimes creates new ones.
+- no release step,
+- no stale-lock timeout, and
+- no write token needed after `npm ci`.
 
-Proposed: `apify-test-tools setup-test-version [--version-number 0.99] [--branch pr-testing] [--dry-run]`. A human runs it locally with a full-permission token. It's idempotent, so it can be re-run any time. For each Actor in the config, it:
+The lock is held from the push through dependency install, affected-Actor detection and the Apify builds. That's a few minutes. Tests don't hold it.
 
-- Creates or updates the version with `sourceType: GIT_REPO` and `gitRepoUrl: <origin>#pr-testing[:folder]`. The URL is checked against the default version's repo, like `assertRepoUrlMatchesDefaultVersion` does today.
-- Sets an **explicit build tag** (e.g. `pr-testing`) and refuses to use the Actor's default build tag. If `0.99` ever carried `latest`, every PR build would go to users.
-- Copies env vars from the default version. The API redacts secret values, so the command copies plain values, creates secret ones as placeholders, and lists them for the human to fill in through the Console. The existing `require-env-vars-in-sync` check keeps catching drift later.
-- Creates the `pr-testing` branch if it's missing, as a stripped commit of the default branch.
+The wait is logged as "waiting for pr-testing, held by <run URL>", so a slow check explains itself.
 
-Re-running is needed whenever:
+`GITHUB_TOKEN` allows 1,000 API requests per hour per repo. One request every 30 s is 120 per hour for each waiting run.
 
-- a new Actor is added to the config,
-- an Actor moves folders, since `0.99` keeps pointing at the old folder and its build fails, or
-- someone repoints `0.99` by hand, for example by running today's `build --version-number 0.99` locally with a full token.
+## 3. Workflow files: strip `.github` from `pr-testing`
 
-The CI side catches each of these with a clear error, described next.
+GitHub refuses a push from `GITHUB_TOKEN` that changes `.github/workflows/*`, because that token can't get the `workflows` permission.
 
-### 5. `build` gets a build-only mode
+Two passes wouldn't fix this. The check looks at what the push changes on `pr-testing`, and `pr-testing` jumps between unrelated PRs all the time:
 
-`build --version-number 0.99 --source-branch pr-testing` (flag name to be decided):
+- PR A was based on master from before a workflow change.
+- PR B is based on master from after it.
+- Publishing B then "changes workflows", even though B never touched them.
 
-- Never calls `version.update`.
-- Fails with "run `setup-test-version`" when one of these holds:
-    - the version is missing,
-    - its `gitRepoUrl` isn't `<origin>#pr-testing[:folder]`,
-    - its build tag is the default build tag.
-- Keeps the env var sync check.
-- Checks that `origin/pr-testing` carries the `PR-Head` trailer of the commit being tested.
-- Doesn't need `getCurrentBranch`. A detached HEAD is fine.
+Any pair of PRs whose `.github/workflows` differ would hit this, so it would come and go at random.
 
-The rest stays as it is: stored builds in `pr-builds.json`, reusing default builds, and `get-affected-actors`. Builds are immutable, so reusing them is still safe.
+The fix: the commit pushed to `pr-testing` is the PR head's tree with `.github/` removed, and its parent is the previous `pr-testing` tip. The workflow files on `pr-testing` then never change, so the refusal can't happen. Actor builds don't read `.github/`.
 
-### 6. Apify token permissions (to verify first, it's the premise)
+```bash
+export GIT_INDEX_FILE="$RUNNER_TEMP/pr-testing.index"
+git read-tree HEAD
+git rm -r -q --cached --ignore-unmatch .github
+tree=$(git write-tree)
+commit=$(git commit-tree "$tree" -p "$prev_tip" -m "$message")   # message as in 2
+```
 
-The PR build token needs to:
+Pushes made with `GITHUB_TOKEN` don't trigger `on: push` workflows, so `pr-testing` doesn't run anything by itself.
 
-- read the Actor and its versions,
-- start a build of a version,
-- read a build's status and log.
+## 4. One-off setup: `apify-test-tools setup-test-version`
 
-**Check that Apify scoped tokens can grant build without Actor write.** If building requires write, this whole proposal only buys the race fix.
+A human runs this locally with a token that has write. It's idempotent, has `--dry-run`, and covers every Actor in the config:
 
-There's no config change. `CONFIG_SECRETS` maps names to values in the caller, so the PR caller maps `APIFY_TOKEN_MYTEAM` to a new restricted secret, and the master workflow keeps the full one.
+- Creates or updates `0.99` with:
+    - `sourceType: GIT_REPO`;
+    - `gitRepoUrl: <origin>#pr-testing[:folder]`, where the repo is checked against the default version's, like `assertRepoUrlMatchesDefaultVersion` does today;
+    - an **explicit build tag** `pr-testing`. The command refuses the Actor's default build tag: if `0.99` ever carried `latest`, PR code would go to users.
+- Copies env vars from the default version. The API redacts secret values, so the command creates secret variables with placeholder values and lists them for the human to fill in through the Console. The `require-env-vars-in-sync` check keeps catching drift afterwards.
+- Checks that the default version points at `<origin>#<default branch>[:folder]` and fixes it if it doesn't, so master's CI can build without write too.
+- Creates `pr-testing` if it's missing, as the stripped default-branch commit.
 
-The master workflow (`public_push-build-latest.yaml`) still needs a write token, for `build --version-number default` (it updates the version) and for `delete-old-builds`. So this takes the full token out of the workflow that runs PR code, not out of the repo. Possible follow-up: skip `version.update` on master when the URL already matches, so that build is build-only too.
+Most Actors already have a `0.99` pointing at whichever PR branch was tested last, so for them this is a repoint.
 
-### 7. Smaller items
+Re-run it when:
 
-- **Branch protection and rulesets:** `pr-testing` needs an exception wherever a ruleset covers all branches, for example to block force pushes or require PRs. `GITHUB_TOKEN` can't bypass a ruleset unless GitHub Actions is added as a bypass actor.
+- an Actor is added, or
+- an Actor moves folders.
+
+CI catches both cases (see 5).
+
+## 5. CLI: `build` stops updating versions
+
+`build` no longer calls `version.update`. Before it starts a build, it checks the version, and fails with "run `setup-test-version`" if:
+
+- the version doesn't exist;
+- its `gitRepoUrl` isn't the expected `<origin>#<branch>[:folder]`. The branch is `pr-testing` for `0.99` (`--source-branch`, name to be decided) and the checked-out default branch for `default`;
+- for `0.99`, its build tag is the Actor's default build tag.
+
+Other `build` behaviour:
+
+- The env var sync check stays as it is.
+- In the PR flow, `build` checks that the tip of `pr-testing` has the `PR-Head` of the commit being tested. This is a cheap guard against lock bugs and manual pushes.
+- The PR flow no longer needs `getCurrentBranch`, so a detached HEAD works.
+
+Nothing else changes:
+
+- stored builds in `pr-builds.json`;
+- reusing default builds;
+- `get-affected-actors`.
+
+Builds are immutable, so reusing them stays safe.
+
+`build-from-local` still updates `0.98`, which needs write. It's a local command run with a developer's own token, so that's fine.
+
+## 6. Tokens
+
+Every Apify token CI uses becomes a BUILD-only scoped token. `CONFIG_SECRETS` maps token names to values in the caller, so `apify-test-tools.config.json` doesn't change; each repo only swaps the secret values.
+
+## 7. Smaller items
+
+- **Rulesets:** `pr-testing` needs an exception wherever a ruleset covers all branches, for example to block force pushes or require PRs. `GITHUB_TOKEN` can't bypass a ruleset otherwise.
 - **Stale-branch cleanup** must skip `pr-testing`.
-- **GitHub UI noise:** collaborators may see a "pr-testing had recent pushes — Compare & pull request" banner. It's cosmetic.
-- **Cancelled runs:** `concurrency: cancel-in-progress` per PR stays. A cancelled run still releases the lock (`if: always()`), and the stale timeout covers a runner that gets killed. Apify builds that were already started keep running. That's harmless, since they're only `0.99` builds.
-- **Dependabot PRs** run `pull_request` with a read-only token by default. The `permissions:` key can raise it, but check that this holds in the caller setup.
-- **Private repos:** Apify needs read access to `pr-testing` the same way it reads PR branches today (deploy key). Nothing changes.
-- **Repos that use apify-test-tools** need two changes: grant `permissions: contents: write`, and switch the PR caller's `CONFIG_SECRETS` to restricted tokens. `docs/workflows.md` needs a new section.
+- **GitHub UI:** collaborators may see a "pr-testing had recent pushes — Compare & pull request" banner. It's cosmetic.
+- **Dependabot PRs** run with a read-only token by default. The `permissions:` key in the caller can raise it, but check that in the spike.
+- **Private repos:** Apify reads `pr-testing` with the same deploy key it uses today.
 
 ## Rollout
 
-1. **Spike** (in one test repo):
-    - Can an Apify scoped token build without Actor write?
-    - Is a `GITHUB_TOKEN` ref update with workflow changes refused?
-    - Does the Git Data API strip `.github` correctly?
-2. **CLI:** add `setup-test-version` and the build-only mode of `build`, with unit tests for the URL, build tag and trailer checks.
-3. **Workflow:** add an opt-in input, `pr-testing-branch: ''`. Empty keeps today's behaviour. When set, the workflow uses the jobs above.
+1. **Spike** in one test repo:
+    - a BUILD-only token can build and run `delete-old-builds`;
+    - the lock works with two PRs started together and with a cancelled run;
+    - the stripped commit builds the same as the PR branch.
+2. **CLI:** add `setup-test-version` and change `build` to never update, with unit tests for the URL, build tag and trailer checks.
+3. **Workflows:** add an opt-in input, `pr-testing-branch: ''`. Empty keeps today's behaviour. The master workflow needs no input: once `setup-test-version` has run, the URL check passes.
 4. **Migrate the repos one by one:**
     1. Run `setup-test-version`.
-    2. Create the restricted tokens.
-    3. Update the caller's `permissions` and `CONFIG_SECRETS`.
+    2. Swap to BUILD-only tokens.
+    3. Grant `contents: write` and `actions: read` in the caller.
     4. Add the ruleset exception.
-5. **Make the new flow the default** in the next major release and remove the version-updating path from the PR workflow.
-
-## Alternative considered
-
-**Tarball source at a fixed URL.** `build-from-local` already uploads a zip to the Actor's `actor-<id>-source` key-value store under a fixed key. If the signed record URL stays the same for a fixed key, `0.99` could point at it permanently. The PR flow would then need:
-
-- no GitHub write and no `pr-testing` branch,
-- only write access to that one store, which may be a narrower scoped-token permission than Actor write,
-- the same lock.
-
-Costs:
-
-- The build differs from the git builds users get, though it goes through the same `.dockerignore` handling.
-- `0.98` is taken by local builds, so this needs its own version number.
-- It's unverified whether the URL stays the same and whether the scoped permission works per store.
-
-Worth a look in the spike, since it removes implication 2 and 3 entirely.
+5. **Make the new flow the default** in the next major release and remove the version-updating path.
 
 ## Open questions
 
-- What's the lock timeout? 60 min covers the slowest builds, but it's a guess.
-- Should a waiting run post a "waiting for the pr-testing lock held by <run URL>" notice, so a slow check is explainable?
-- What's the name of the build-only flag?
+- Are a 60 min lock wait limit and a 30 s poll right?
+- What should the `--source-branch` flag be called?

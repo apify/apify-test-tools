@@ -40,15 +40,20 @@ jobs:
     platformTest:
         if: ${{ !inputs.skip-platform-tests }}
         runs-on: ubuntu-latest
+        # Only reads the repository. Without this the job gets whatever the caller's token can do, which can be
+        # write access to everything
+        permissions:
+            contents: read
         steps:
-            - name: Setup repository and dependencies
+            # Installs no dependencies yet: finding the affected Actors and building them need only the bundled CLI,
+            # so they run before any install script, and the build tokens never share the job with dependency code
+            # that ran before them. See "Secrets" in docs/workflows.md.
+            - name: Setup repository
               id: setup
               # `$/` loads the action from this repo at the commit this workflow was called at, so a caller
               # pinned to a SHA or a branch gets that commit's action and CLI, not whatever the major tag is on.
-              uses: $/.github/actions/checkout-restore-dependencies
+              uses: $/.github/actions/setup
               with:
-                  # Some repos use private npm packages, they need to pass NPM_TOKEN secret to this workflow
-                  npm-token: ${{ secrets.NPM_TOKEN }}
                   config-secrets: ${{ secrets.CONFIG_SECRETS }}
 
             # The builds this PR made and tested are kept with it, so a later push that only changes tests reuses them
@@ -101,6 +106,13 @@ jobs:
                         --require-env-vars-in-sync="$REQUIRE_ENV_VARS_IN_SYNC" \
                     | tee builds.json
 
+            # Only the tests need the repo's dependencies, so they're installed after the build
+            - name: Install dependencies
+              uses: $/.github/actions/install-dependencies
+              with:
+                  # Some repos use private npm packages, they need to pass NPM_TOKEN secret to this workflow
+                  npm-token: ${{ secrets.NPM_TOKEN }}
+
             # Runs the repo's test code and its whole import graph, so it gets only the tokens the tests run the Actors
             # with: each Actor's `testTokenEnvVar`.
             - name: Test
@@ -136,11 +148,18 @@ jobs:
     unitTest:
         # TODO: only run on changes to code
         runs-on: ubuntu-latest
+        # Only reads the repository. Without this the job gets whatever the caller's token can do, which can be
+        # write access to everything
+        permissions:
+            contents: read
         steps:
-            - name: Setup repository and dependencies
+            - name: Setup repository
               # `$/` loads the action from this repo at the commit this workflow was called at, so a caller
               # pinned to a SHA or a branch gets that commit's action and CLI, not whatever the major tag is on.
-              uses: $/.github/actions/checkout-restore-dependencies
+              uses: $/.github/actions/setup
+
+            - name: Install dependencies
+              uses: $/.github/actions/install-dependencies
               with:
                   npm-token: ${{ secrets.NPM_TOKEN }}
 

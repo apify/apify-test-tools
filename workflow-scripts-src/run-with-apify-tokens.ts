@@ -17,8 +17,16 @@
 //
 // The command runs without a shell, so branch names and other interpolated arguments are passed
 // through as literal argv entries.
+//
+// The command and everything it runs (for `test`, the repo's tests and their whole import graph) must not change
+// the job environment: a line in $GITHUB_ENV like NODE_OPTIONS=--require /tmp/x.js, or a fake `node` or `jq` in
+// $GITHUB_PATH, would run that code in every later step, with that step's secrets. The wrapper never writes to
+// either file, so anything added while the command ran came from it: the wrapper drops the addition and fails.
+// It also refuses to start when NODE_OPTIONS is set, since that's how such an addition from an earlier step would
+// load code into this process, next to the CONFIG_SECRETS blob.
 
 import { spawnSync } from 'node:child_process';
+import fs from 'node:fs';
 
 import { CONFIG_FILE_NAME, readBaseConfigFile } from '../bin/utils/config/load-config.js';
 
@@ -34,6 +42,15 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 const TOKEN_FIELDS = { build: 'buildTokenEnvVar', test: 'testTokenEnvVar' } as const;
 type TokenKind = keyof typeof TOKEN_FIELDS;
 const isTokenKind = (value: string | undefined): value is TokenKind => value === 'build' || value === 'test';
+
+// Nothing in the workflows sets NODE_OPTIONS. Checked before reading any secret, though by then a --require has
+// already run: this catches it, it can't stop it. The install-dependencies check is what stops it.
+if (process.env.NODE_OPTIONS) {
+    fail(
+        'NODE_OPTIONS is set, so an earlier step may have added code that Node.js loads into every process. ' +
+            'Not passing any token. Look for a step that writes NODE_OPTIONS to $GITHUB_ENV.',
+    );
+}
 
 const [flag, kind, command, ...args] = process.argv.slice(2);
 if (flag !== '--tokens' || !isTokenKind(kind) || !command) {
@@ -94,7 +111,25 @@ for (const name of present) {
     env[name] = value;
 }
 
+// $GITHUB_STEP_SUMMARY is left out: vitest's github-actions reporter may write to it, and the runner only renders it.
+const JOB_ENV_FILES = ['GITHUB_ENV', 'GITHUB_PATH'] as const;
+const sizeBefore = new Map<string, number>();
+for (const name of JOB_ENV_FILES) {
+    const file = process.env[name];
+    if (file && fs.existsSync(file)) sizeBefore.set(name, fs.statSync(file).size);
+}
+
 const result = spawnSync(command, args, { stdio: 'inherit', env });
+
+const tampered = [...sizeBefore].filter(([name, size]) => fs.statSync(process.env[name]!).size !== size);
+for (const [name, size] of tampered) fs.truncateSync(process.env[name]!, size);
+if (tampered.length > 0) {
+    fail(
+        `\`${command}\` tried to change the job environment: something it ran wrote to ` +
+            `${tampered.map(([name]) => `$${name}`).join(' and ')}, which would run its code in every later step. ` +
+            'The change was dropped. Look for a dependency or test that writes to it.',
+    );
+}
 
 if (result.error) {
     fail(`Failed to run \`${command}\`: ${result.error.message}`);

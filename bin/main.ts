@@ -9,10 +9,12 @@ import { hideBin } from 'yargs/helpers';
 import { getAffectedActors } from './affected-actors.js';
 import { buildOrReuseActors, DEFAULT_VERSION_KEYWORD, deleteOldBuilds } from './build.js';
 import { runBuildsFromLocal } from './build-from-local.js';
+import { PR_TESTING_BRANCH, resolveRepoUrl } from './git.js';
 import { logger, logLevels } from './logger.js';
 import { notify, notifyOnChoices } from './notify.js';
 import { writeJson } from './output.js';
 import { runTests } from './run-tests.js';
+import { setupTestVersions, TEST_VERSION_NUMBER } from './setup-test-version.js';
 import { parseBuildInput, parseNotifyInput, parseTestTargets, readStdin } from './stdin-input.js';
 import { readConfigFile } from './utils/config/load-config.js';
 
@@ -96,15 +98,33 @@ const buildOptions = {
 
 /**
  * Build from a fixed branch rather than the checked-out one, e.g. pr-testing, where the PR workflow copies each PR's
- * code. The version must already exist, and once it builds from the branch, the build needs no permission to change
- * the Actor. The branch must hold the checked-out code.
+ * code. The version must already build from it (see setup-test-version), so the build needs no permission to change
+ * the Actor, and the branch must hold the checked-out code.
  */
 const sourceBranchOptions = {
     'source-branch': {
         type: 'string',
         describe:
             'Build from this branch of the remote instead of the checked-out one. origin/<branch> must hold the ' +
-            'checked-out code, and the version must already exist',
+            'checked-out code, and the version must already exist (see setup-test-version)',
+    },
+} as const satisfies Record<string, Options>;
+
+/** Flags of `setup-test-version`. */
+const setupTestVersionOptions = {
+    'version-number': {
+        type: 'string',
+        default: TEST_VERSION_NUMBER,
+        describe: 'The test version to set up',
+        coerce: (value: string) => {
+            if (!/^\d+\.\d+$/.test(value)) throw new Error(`--version-number must look like 0.99, got "${value}"`);
+            return value;
+        },
+    },
+    'source-branch': {
+        type: 'string',
+        default: PR_TESTING_BRANCH,
+        describe: 'The branch the test version builds from',
     },
 } as const satisfies Record<string, Options>;
 
@@ -261,6 +281,28 @@ await yargs()
                 requireEnvVarsInSync: args.requireEnvVarsInSync,
             });
             writeJson(builds);
+        },
+    )
+    .command(
+        'setup-test-version',
+        'Point the test version of the Actors at a fixed branch for good, so CI can build it with a token that may ' +
+            'only build. Needs a token that can change the Actors. Run once, and again when an Actor is added or moved',
+        (y) =>
+            y
+                .options(setupTestVersionOptions)
+                .options(actorSelectionOptions)
+                .options(repoUrlOptions)
+                .options(dryRunOptions),
+        async ({ actors, ignore, versionNumber, sourceBranch, repoUrl, dryRun }) => {
+            const actorConfigs = await readConfigFile({ actors, ignore });
+            const setups = await setupTestVersions({
+                actorConfigs,
+                ...(await resolveRepoUrl(repoUrl)),
+                versionNumber,
+                sourceBranch,
+                dryRun,
+            });
+            writeJson(setups);
         },
     )
     .command(

@@ -42,6 +42,10 @@ jobs:
         name: Scheduled Platform tests
         if: github.ref == 'refs/heads/master' || github.ref == 'refs/heads/main'
         runs-on: ubuntu-latest
+        # Only reads the repository. Without this the job gets whatever the caller's token can do, which can be
+        # write access to everything
+        permissions:
+            contents: read
         env:
             # The integration key reaches the PagerDuty steps only.
             PAGERDUTY_ENABLED: ${{ secrets.PAGERDUTY_INTEGRATION_KEY != '' && inputs.pagerduty-severity != '' }}

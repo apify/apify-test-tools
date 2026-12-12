@@ -38,6 +38,9 @@ runs:
               # We want to test our branch, not GitHub's fake merge commit (we must test that before merging anyway)
               # head_ref must be used for pull_request but for push and schedule events we have to use ref to get the branch name
               ref: ${{ github.head_ref || github.ref }}
+              # By default the checkout saves the job's token in .git/config, where install scripts and tests could
+              # read it. Nothing after the checkout fetches or pushes, so nothing needs it there.
+              persist-credentials: false
 
         - name: Use Node.js 24
           uses: actions/setup-node@v5

@@ -40,6 +40,10 @@ jobs:
     platformTest:
         if: ${{ !inputs.skip-platform-tests }}
         runs-on: ubuntu-latest
+        # Only reads the repository. Without this the job gets whatever the caller's token can do, which can be
+        # write access to everything
+        permissions:
+            contents: read
         steps:
             # Installs no dependencies yet: finding the affected Actors and building them need only the bundled CLI,
             # so they run before any install script, and the build tokens never share the job with dependency code
@@ -144,6 +148,10 @@ jobs:
     unitTest:
         # TODO: only run on changes to code
         runs-on: ubuntu-latest
+        # Only reads the repository. Without this the job gets whatever the caller's token can do, which can be
+        # write access to everything
+        permissions:
+            contents: read
         steps:
             - name: Setup repository
               # `$/` loads the action from this repo at the commit this workflow was called at, so a caller

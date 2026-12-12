@@ -35,6 +35,10 @@ jobs:
             !contains(github.event.head_commit.message, '[skip platform-test]')
 
         runs-on: ubuntu-latest
+        # Only reads the repository. Without this the job gets whatever the caller's token can do, which can be
+        # write access to everything
+        permissions:
+            contents: read
         steps:
             # No dependencies are installed: every step runs the bundled CLI, so no install script ever shares the
             # job with the build tokens or the Slack token

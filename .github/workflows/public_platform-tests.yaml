@@ -47,14 +47,18 @@ jobs:
             PAGERDUTY_ENABLED: ${{ secrets.PAGERDUTY_INTEGRATION_KEY != '' && inputs.pagerduty-severity != '' }}
             PAGERDUTY_DEDUP_KEY: ${{ github.workflow_ref }}
         steps:
-            - name: Setup repository and dependencies
+            - name: Setup repository
               id: setup
               # `$/` loads the action from this repo at the commit this workflow was called at, so a caller
               # pinned to a SHA or a branch gets that commit's action and CLI, not whatever the major tag is on.
-              uses: $/.github/actions/checkout-restore-dependencies
+              uses: $/.github/actions/setup
+              with:
+                  config-secrets: ${{ secrets.CONFIG_SECRETS }}
+
+            - name: Install dependencies
+              uses: $/.github/actions/install-dependencies
               with:
                   npm-token: ${{ secrets.NPM_TOKEN }}
-                  config-secrets: ${{ secrets.CONFIG_SECRETS }}
 
             # Runs the repo's test code and its whole import graph, so it gets only the tokens the tests run the
             # Actors with, see run-with-apify-tokens.mjs.

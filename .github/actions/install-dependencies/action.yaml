@@ -1,0 +1,77 @@
+name: Install dependencies
+description: >-
+    Installs the repository's npm or pnpm dependencies, restoring node_modules (npm) or the store (pnpm) from the
+    cache. Their install scripts run here, so a job runs this after every step that holds a secret the tests don't
+    need: see "Secrets" in docs/workflows.md.
+inputs:
+    npm-token:
+        description: >-
+            Token for installing private npm packages. Exported as both NPM_TOKEN (what a
+            committed .npmrc usually references) and NODE_AUTH_TOKEN (what setup-node's
+            generated .npmrc references), and only on the dependency install steps, so it
+            never reaches the build or test steps. Use a read-only token.
+        required: false
+
+runs:
+    using: 'composite'
+    steps:
+        # A repo is on pnpm when it has a pnpm-lock.yaml and no package-lock.json.
+        - name: Detect package manager
+          id: package-manager
+          shell: bash
+          run: |
+              if [ -f pnpm-lock.yaml ] && [ ! -f package-lock.json ]; then
+                  echo "name=pnpm" >> "$GITHUB_OUTPUT"
+              else
+                  echo "name=npm" >> "$GITHUB_OUTPUT"
+              fi
+
+        # Takes the pnpm version from the `packageManager` field of the repo's package.json.
+        - name: Install pnpm
+          if: steps.package-manager.outputs.name == 'pnpm'
+          uses: pnpm/action-setup@v6
+
+        - name: Cache dependencies npm
+          if: steps.package-manager.outputs.name == 'npm'
+          id: check-dependencies-cache
+          uses: actions/cache@v5
+          with:
+              path: node_modules
+              key: modules-npm-${{ hashFiles('package-lock.json') }}
+
+        - name: install npm dependencies
+          if: steps.package-manager.outputs.name == 'npm' && steps.check-dependencies-cache.outputs.cache-hit != 'true'
+          shell: bash
+          env:
+              NPM_TOKEN: ${{ inputs.npm-token }}
+              NODE_AUTH_TOKEN: ${{ inputs.npm-token }}
+          # The install scripts of the dependencies run here. They must not change the job environment, see the script
+          run: |
+              npm ci
+              bash "${{ github.action_path }}/../../scripts/assert-job-env-untouched.sh"
+
+        # Caching node_modules would miss each workspace package's own node_modules, so we cache the
+        # store and always install; with a warm store that only links files.
+        - name: Resolve pnpm store path
+          if: steps.package-manager.outputs.name == 'pnpm'
+          id: pnpm-store
+          shell: bash
+          run: echo "path=$(pnpm store path --silent)" >> "$GITHUB_OUTPUT"
+
+        - name: Cache pnpm store
+          if: steps.package-manager.outputs.name == 'pnpm'
+          uses: actions/cache@v5
+          with:
+              path: ${{ steps.pnpm-store.outputs.path }}
+              key: pnpm-store-${{ hashFiles('pnpm-lock.yaml') }}
+
+        - name: install pnpm dependencies
+          if: steps.package-manager.outputs.name == 'pnpm'
+          shell: bash
+          env:
+              NPM_TOKEN: ${{ inputs.npm-token }}
+              NODE_AUTH_TOKEN: ${{ inputs.npm-token }}
+          # The install scripts of the dependencies run here. They must not change the job environment, see the script
+          run: |
+              pnpm install --frozen-lockfile
+              bash "${{ github.action_path }}/../../scripts/assert-job-env-untouched.sh"

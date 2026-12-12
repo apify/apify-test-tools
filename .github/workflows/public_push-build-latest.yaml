@@ -14,7 +14,9 @@ on:
         secrets:
             NPM_TOKEN:
                 required: false
-                description: Read-only token for installing private npm packages.
+                description: >-
+                    Unused: this workflow installs no dependencies, since every step runs the bundled CLI. Kept so
+                    callers that pass it don't fail.
             SLACK_BOT_TOKEN:
                 required: false
                 description: Slack token for announcing releases.
@@ -34,13 +36,14 @@ jobs:
 
         runs-on: ubuntu-latest
         steps:
-            - name: Setup repository and dependencies
+            # No dependencies are installed: every step runs the bundled CLI, so no install script ever shares the
+            # job with the build tokens or the Slack token
+            - name: Setup repository
               id: setup
               # `$/` loads the action from this repo at the commit this workflow was called at, so a caller
               # pinned to a SHA or a branch gets that commit's action and CLI, not whatever the major tag is on.
-              uses: $/.github/actions/checkout-restore-dependencies
+              uses: $/.github/actions/setup
               with:
-                  npm-token: ${{ secrets.NPM_TOKEN }}
                   config-secrets: ${{ secrets.CONFIG_SECRETS }}
 
             # --since is the last commit that is already released: the push's "before" commit.

@@ -44,9 +44,10 @@ Validates a pull request with two parallel jobs. A new push to the same PR cance
    An Actor with only test changes is tested on its default build if the branch didn't change its code, or on the build
    an earlier run of the PR made, while that build exists. Otherwise it is built too. Cosmetic-only changes (README,
    CHANGELOG, schema formatting) need no tests, so they're not built.
-3. Runs [`test`](cli.md#running-tests-test) on the files that match `test-files-glob`, against the new and reused
+3. Installs the dependencies, only now, so no install script runs before the build. See [Secrets](#secrets).
+4. Runs [`test`](cli.md#running-tests-test) on the files that match `test-files-glob`, against the new and reused
    builds, so only the tests of those Actors run, each Actor with its test token. Failing tests are annotated on the PR.
-4. If the tests pass, caches the tested commit as the "last validated commit", with the builds the PR tested. The next
+5. If the tests pass, caches the tested commit as the "last validated commit", with the builds the PR tested. The next
    push to the PR then only builds and tests the Actors that changed since that commit (see `--since` in
    [`get-affected-actors`](cli.md#finding-affected-actors-get-affected-actors)). If GitHub evicts the cache, the next
    push checks and builds the whole branch again.
@@ -112,8 +113,9 @@ Releases the Actors a push changed. Skipped when the head commit message contain
 | ---------------------- | ------ | ------- | ------------------------------------------------ |
 | `report-slack-channel` | string | `''`    | Slack channel for the release. Empty skips Slack |
 
-Secrets: `CONFIG_SECRETS` with each Actor's `buildTokenEnvVar`, `SLACK_BOT_TOKEN` when `report-slack-channel` is set,
-and optionally `NPM_TOKEN`.
+Secrets: `CONFIG_SECRETS` with each Actor's `buildTokenEnvVar`, and `SLACK_BOT_TOKEN` when `report-slack-channel` is
+set. Every step runs the bundled CLI, so the workflow installs no dependencies and doesn't use `NPM_TOKEN`. It still
+accepts it, so existing callers keep working.
 
 The next push doesn't retry a failed release: its "before" commit is the failed push's head, so the failed push's
 changes are skipped. Re-run the failed workflow run, or release the Actors manually.
@@ -463,8 +465,19 @@ To find the token names, the steps read the config with the CLI's own parser, so
 `mode: "grouped"`, each group must declare a nonempty `buildTokenEnvVar` and `testTokenEnvVar` (there is no default),
 and an Actor entry can override either. The pre-v1 `tokenEnvVar` field is rejected.
 
-No job runs `npm ci` or `pnpm install` with Apify or Slack credentials in scope, so a postinstall script in the
-dependency tree can't read them. The `unitTest` job needs `NPM_TOKEN` only.
+No step runs `npm ci` or `pnpm install` with Apify or Slack credentials in scope, so a postinstall script in the
+dependency tree can't read them. Dependency code can still reach later steps of its job, so:
+
+- **Nothing that runs before it.** Finding the affected Actors and building them need only the bundled CLI, so
+  `public_pr-build-test.yaml` runs them before it installs the dependencies, and the build tokens never share a job
+  with code an install script left behind. `public_push-build-latest.yaml` installs no dependencies at all.
+- **No hijacking the later steps.** A step can make every later step of its job load code, by writing to
+  `$GITHUB_ENV` (e.g. `NODE_OPTIONS=--require /tmp/x.js`) or `$GITHUB_PATH` (e.g. a fake `node` or `jq`). The install
+  step fails, and drops the change, when anything in it wrote to either file. So does every command that gets Apify
+  tokens, which covers the tests and everything they import. The token wrapper also refuses to start when
+  `NODE_OPTIONS` is set.
+
+The `unitTest` job needs `NPM_TOKEN` only.
 
 ## Versioning
 

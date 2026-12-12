@@ -229,6 +229,7 @@ its own (the default shell has no `pipefail`).
 | `--repo-url`                 | the `origin` remote | Repository to build from, see [Repository check](#repository-check)                                                                         |
 | `--source-branch`            | the checked-out one | Branch to build from, see [Building from a fixed branch](#building-from-a-fixed-branch---source-branch)                                     |
 | `--require-env-vars-in-sync` | `false`             | Fail unless the built version's env var names match the default version's, see [Env var check](#env-var-check)                              |
+| `--wait-until`               | `finished`          | `finished` or `cloned`, see [Returning once the builds have cloned](#returning-once-the-builds-have-cloned---wait-until-cloned)             |
 | `--dry-run`                  | `false`             | See [Dry runs](#dry-runs---dry-run)                                                                                                         |
 
 The output is the build array the library reads from `ACTOR_BUILDS`. A reused default build is the Actor's name alone:
@@ -290,6 +291,31 @@ building, it checks that:
   it would go to users.
 
 With these, a detached `HEAD` is fine.
+
+Each build must also clone the commit `origin/<branch>` was at when `build` started. `build` reads it from the build's
+log (`Cloned commit ID: <sha>`). Another commit means something else changed the branch in between, and `build` fails.
+A build that succeeds without logging the commit only gets a warning.
+
+### Returning once the builds have cloned (`--wait-until cloned`)
+
+By default `build` returns once every build it started has succeeded. With `--wait-until cloned`, it returns as soon as
+each of them has cloned its source, checked as above with `--source-branch`. A build that fails before cloning still
+fails `build`. The builds go on, and `build` prints them with `"finished": false`:
+
+```json
+[
+    {
+        "buildId": "...",
+        "actorRawId": "...",
+        "buildNumber": "...",
+        "actorFullName": "john.doe/my-actor",
+        "finished": false
+    }
+]
+```
+
+[`test`](#running-tests-test) waits for those builds to succeed before it runs any test. The PR workflow uses this to
+hold `pr-testing` only while the builds clone it, and installs the dependencies while they build.
 
 ## Build from local source (`build-from-local`)
 
@@ -432,6 +458,10 @@ is an error, as with `build`.
 Each Actor's tests run with its test token, the environment variable named by its `testTokenEnvVar`. `test` reads the
 config for it, so the config file must exist. An Actor that isn't in the config, or whose token isn't set, gets a
 warning, and only its own tests fail.
+
+A build listed with `"finished": false`, as [`build --wait-until cloned`](#returning-once-the-builds-have-cloned---wait-until-cloned)
+prints them, is waited for first, with the Actor's test token. If one doesn't succeed, or the token is missing or can't
+read the build, no test runs and the report fails with the reason.
 
 `test` passes the Actors to Vitest as `ACTOR_BUILDS`, each with its `testTokenEnvVar`, replacing any `ACTOR_BUILDS` in
 its own environment. It needs `vitest` installed in the repository, and fails if the repository has `@apify/test-tools`

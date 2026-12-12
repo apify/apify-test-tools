@@ -1,7 +1,15 @@
 import type * as ApifyClientTypes from 'apify-client';
 import { ActorSourceType, ApifyApiError, ApifyClient } from 'apify-client';
 
-import { assertBranchHoldsHead, getCurrentBranch, isSameGitSource, normalizeRepoUrl, resolveRepoUrl } from './git.js';
+import { waitForBuildToClone } from './build-progress.js';
+import {
+    assertBranchHoldsHead,
+    getCurrentBranch,
+    isSameGitSource,
+    normalizeRepoUrl,
+    resolveCommitSha,
+    resolveRepoUrl,
+} from './git.js';
 import { logger } from './logger.js';
 import type { BuildTarget } from './stdin-input.js';
 import type { ActorConfig, BuildData, DryRunPlan, ExistingBuild } from './types.js';
@@ -247,6 +255,8 @@ export class ApifyBuilder {
         return undefined;
     };
 
+    buildClient = (buildId: string) => this.apifyClient.build(buildId);
+
     waitForBuildToFinish = async (buildId: string): Promise<ApifyClientTypes.Build> => {
         const build = await this.apifyClient.build(buildId).waitForFinish();
         const versionNumber = build.buildNumber;
@@ -361,17 +371,36 @@ export class ApifyBuilder {
     }
 }
 
+/** How far `build` waits for the builds it starts, see the `--wait-until` flag. */
+export const WAIT_UNTIL_CHOICES = ['finished', 'cloned'] as const;
+type WaitUntil = (typeof WAIT_UNTIL_CHOICES)[number];
+
+type WaitOptions = {
+    // 'cloned' returns once each build has cloned its source, with the builds marked `finished: false`. `test`
+    // waits for those before running the tests.
+    waitUntil?: WaitUntil;
+    // The commit each build must clone, checked in either mode. Unset, the cloned commit isn't checked.
+    expectedCommit?: { sha: string; description: string };
+};
+
 export const waitAndSummarizeBuilds = async (
     startedBuilds: BuildData[],
     buildersMap: Map<string, ApifyBuilder>,
     label: string,
+    { waitUntil = 'finished', expectedCommit }: WaitOptions = {},
 ): Promise<BuildData[]> => {
     logger.info('=========================================');
-    logger.info(`FINISHED ${label}:`);
+    logger.info(`${waitUntil === 'cloned' ? 'CLONED' : 'FINISHED'} ${label}:`);
     await Promise.all(
         startedBuilds.map(async (buildData) => {
             const builder = buildersMap.get(buildData.actorFullName)!;
-            await builder.waitForBuildToFinish(buildData.buildId);
+            if (waitUntil === 'cloned' || expectedCommit) {
+                await waitForBuildToClone(builder.buildClient(buildData.buildId), buildData, {
+                    expectedCommit: expectedCommit?.sha,
+                    sourceDescription: expectedCommit?.description,
+                });
+            }
+            if (waitUntil === 'finished') await builder.waitForBuildToFinish(buildData.buildId);
         }),
     );
 
@@ -382,6 +411,10 @@ export const waitAndSummarizeBuilds = async (
     }
     logger.info('=========================================');
 
+    if (waitUntil === 'cloned') {
+        logger.info('The builds go on: `test` waits for them to finish');
+        return startedBuilds.map((buildData) => ({ ...buildData, finished: false as const }));
+    }
     return startedBuilds;
 };
 
@@ -389,6 +422,7 @@ export const runAndSummarizeBuilds = async (
     actorConfigs: ActorConfig[],
     label: string,
     buildOneActor: (actorConfig: ActorConfig, builder: ApifyBuilder) => Promise<BuildData>,
+    waitOptions: WaitOptions = {},
 ): Promise<BuildData[]> => {
     const buildersByActorFullName = new Map<string, ApifyBuilder>(
         actorConfigs.map((actorConfig) => [actorConfig.actorFullName, ApifyBuilder.fromActorConfig(actorConfig)]),
@@ -401,7 +435,7 @@ export const runAndSummarizeBuilds = async (
         ),
     );
 
-    return waitAndSummarizeBuilds(startedBuilds, buildersByActorFullName, label);
+    return waitAndSummarizeBuilds(startedBuilds, buildersByActorFullName, label, waitOptions);
 };
 
 type GitBuildPlan = {
@@ -426,7 +460,7 @@ type RunBuildsOptions = {
     dryRun: boolean;
     // See assertEnvVarsMatchDefaultVersion
     requireEnvVarsInSync?: boolean;
-};
+} & WaitOptions;
 
 export const runBuilds = async ({
     repoUrl,
@@ -437,6 +471,8 @@ export const runBuilds = async ({
     versionNumber,
     dryRun,
     requireEnvVarsInSync = false,
+    waitUntil,
+    expectedCommit,
 }: RunBuildsOptions): Promise<BuildData[] | DryRunPlan<GitBuildPlan>> => {
     // Fetched once per Actor and reused for the checks, the version numbers and the build itself
     const buildConfigs: BuildPrActorOptions[] = await Promise.all(
@@ -517,28 +553,33 @@ export const runBuilds = async ({
         buildConfigs.map((buildConfig) => [buildConfig.actorConfig.actorFullName, buildConfig]),
     );
 
-    return runAndSummarizeBuilds(actorConfigs, 'BUILDS', async (actorConfig, builder) => {
-        const buildConfig = buildConfigsByActorFullName.get(actorConfig.actorFullName)!;
-        // No buildTag: the version keeps the one it has, so its build gets the tag the version already gives it
-        const actorVersion: ApifyClientTypes.ActorVersion = {
-            versionNumber: buildConfig.versionNumber,
-            gitRepoUrl: buildConfig.gitRepoUrl,
-            sourceType: ActorSourceType.GitRepo,
-        };
-        // Always with the Docker cache: CI always asked for it, and a clean build can still be started on the platform
-        return builder.createVersionAndBuild(
-            buildConfig.versionNumber,
-            actorVersion,
-            true,
-            buildConfig.actorInfo,
-            buildConfig.updatesVersion,
-        );
-    });
+    return runAndSummarizeBuilds(
+        actorConfigs,
+        'BUILDS',
+        async (actorConfig, builder) => {
+            const buildConfig = buildConfigsByActorFullName.get(actorConfig.actorFullName)!;
+            // No buildTag: the version keeps the one it has, so its build gets the tag the version already gives it
+            const actorVersion: ApifyClientTypes.ActorVersion = {
+                versionNumber: buildConfig.versionNumber,
+                gitRepoUrl: buildConfig.gitRepoUrl,
+                sourceType: ActorSourceType.GitRepo,
+            };
+            // Always with the Docker cache: CI always asked for it, and a clean build can still be started on the platform
+            return builder.createVersionAndBuild(
+                buildConfig.versionNumber,
+                actorVersion,
+                true,
+                buildConfig.actorInfo,
+                buildConfig.updatesVersion,
+            );
+        },
+        { waitUntil, expectedCommit },
+    );
 };
 
 type BuildActorsOptions = Omit<
     RunBuildsOptions,
-    'repoUrl' | 'shouldVerifyRepoUrl' | 'branch' | 'isFixedSourceBranch'
+    'repoUrl' | 'shouldVerifyRepoUrl' | 'branch' | 'isFixedSourceBranch' | 'expectedCommit'
 > & {
     // Defaults to the `origin` remote, see resolveRepoUrl
     repoUrl?: string;
@@ -564,6 +605,13 @@ export const buildActors = async ({ actorConfigs, repoUrl, sourceBranch, ...opti
         actorConfigs,
         branch: sourceBranch ?? (await getCurrentBranch()),
         isFixedSourceBranch: sourceBranch !== undefined,
+        // A fixed branch is shared, so each build must have cloned the commit checked above, see waitForBuildToClone
+        ...(sourceBranch !== undefined && {
+            expectedCommit: {
+                sha: await resolveCommitSha(`refs/remotes/origin/${sourceBranch}`),
+                description: `origin/${sourceBranch}`,
+            },
+        }),
     });
 };
 

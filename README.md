@@ -365,12 +365,12 @@ Set these as repository or organization secrets and pass them in each job's `sec
 above. The Apify tokens, build and test, go packed in one JSON object, `CONFIG_SECRETS`, because their names differ per
 repo:
 
-| Secret                                                                         | Needed for                                                        |
-| ------------------------------------------------------------------------------ | ----------------------------------------------------------------- |
-| the build tokens named by `buildTokenEnvVar` in `apify-test-tools.config.json` | building Actors and deleting their old builds                     |
-| the test tokens named by `testTokenEnvVar`, which can be the build tokens      | running the platform tests                                        |
-| `SLACK_BOT_TOKEN`                                                              | announcing releases and reporting scheduled test results to Slack |
-| `NPM_TOKEN`                                                                    | optional, installing private npm packages. Use a read-only token  |
+| Secret                                                                         | Needed for                                                                                               |
+| ------------------------------------------------------------------------------ | -------------------------------------------------------------------------------------------------------- |
+| the build tokens named by `buildTokenEnvVar` in `apify-test-tools.config.json` | building Actors and deleting their old builds                                                            |
+| the test tokens named by `testTokenEnvVar`, which can be the build tokens      | running the platform tests                                                                               |
+| `SLACK_BOT_TOKEN`                                                              | announcing releases and reporting scheduled test results to Slack                                        |
+| `NPM_TOKEN`                                                                    | optional, installing private npm packages for the PR and scheduled test workflows. Use a read-only token |
 
 The workflows read the Apify tokens only from `CONFIG_SECRETS`, so `secrets: inherit` doesn't pass them. Each secret
 only reaches the step that needs it. See [Secrets](docs/workflows.md#secrets), also for passing `CONFIG_SECRETS`

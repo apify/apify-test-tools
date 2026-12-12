@@ -67,7 +67,7 @@ When the switch is on and the grant is missing, the publish step fails with: "us
 - **CLI `build --source-branch <branch>`:** a new flag. Without it, `build` does exactly what it does today. With it, see 5.
 - **CLI `setup-test-version`:** a new command. It does nothing unless someone runs it.
 - **`build` skips `version.update` when the version already has the URL it would set.** Rewriting a version with the same values changes nothing, so this is safe for everyone, and it's what lets master's CI run with a BUILD-only token: the default version already points at `#master`. There's no switch on the master workflow. A repo swaps the token, and if the URL is wrong, the build fails with a clear error instead of a bare 403.
-- **Composite action `checkout-restore-dependencies`:** new optional inputs `publish-pr-testing` and `github-token`. Unset, the action runs exactly as today, `persist-credentials` included.
+- **Publish step:** a step of `public_pr-build-test.yaml`, skipped unless the input is on. (The base PR split the setup action into `setup` and `install-dependencies` and turned `persist-credentials` off everywhere, so the step sits between them in the workflow.)
 - **No guard for local builds:** a developer's `build --version-number 0.99` with a write token still repoints `0.99` to their branch, as today. A guard would also block opting out. The next PR build then tries to point `0.99` back, and with a BUILD-only token fails with "run `setup-test-version`".
 
 ### Opting in
@@ -94,11 +94,12 @@ The input defaults to `true`, or goes away, and the version-rewriting path in th
 With `use-pr-testing-branch: true`:
 
 ```
-checkout (persist-credentials: false)
-publish to pr-testing (acquire lock + push)    <- the only step with GITHUB_TOKEN, before any PR code runs
-install dependencies (npm ci / pnpm install)
+setup: checkout (persist-credentials: false), Node.js, bundled CLI
+restore stored builds
 find affected Actors
+publish to pr-testing (acquire lock + push)    <- the only step with GITHUB_TOKEN; skipped when nothing needs building
 Build (holds the pr-testing lock)              <- Apify BUILD token; the lock is released when this step ends
+install dependencies (npm ci / pnpm install)   <- the first time any dependency code runs
 test                                           <- tests run on build IDs, so they don't need the lock
 store last validated commit
 ```
@@ -116,7 +117,7 @@ Yes, the token reaches only the step we pass it to:
 - `$GITHUB_PATH` can put a fake `git` or `gh` first.
 - `.git/hooks/pre-push` runs on `git push`.
 
-That's why publishing comes before installing, and why the lock is released without a token (see 2). The setup action `checkout-restore-dependencies` gets an optional publish step between checkout and install, with the token as an explicit input. The caller grants the permissions, see [Opt-in](#opt-in).
+That's why publishing comes before installing, and why the lock is released without a token (see 2). The publish step sits in the workflow between setup and the build, both of which come before installing dependencies, and gets the token in its `env`. The caller grants the permissions, see [Opt-in](#opt-in).
 
 Fork PRs get no secrets and a read-only token. The publish step is skipped for them, and the build then fails on the missing Apify token, as it does today.
 

@@ -31,6 +31,9 @@ release, and test workflows below list the CLI commands they run.
 All of them run on `ubuntu-latest`. The jobs that need the repo's dependencies set up Node.js 24 and install them with
 `npm ci`, or with `pnpm install` when the repo has a `pnpm-lock.yaml` and no `package-lock.json`.
 
+The build and test jobs only read the repository: they declare `permissions: contents: read`, whatever the caller's
+token could do, and their checkout doesn't keep the token in `.git/config`.
+
 ## `public_pr-build-test.yaml`
 
 Validates a pull request with two parallel jobs. A new push to the same PR cancels the run in progress.
@@ -339,6 +342,10 @@ a "changes requested" review of a PR Claude opened.
 | `extra_allowed_tools` | string | `''`     | Comma-separated tool patterns appended to `--allowedTools`, for example `Bash(npm run e2e),Bash(npm run typecheck)` |
 
 Secrets: `ANTHROPIC_API_KEY`.
+
+The job can write code, PRs and issues, and get an OIDC token. Claude may install dependencies only with
+`npm ci --ignore-scripts`, so their install scripts don't run with those permissions. A tool you add in
+`extra_allowed_tools` that runs the repo's code, like `npm run e2e`, runs its dependencies' code with them too.
 
 ```yaml
 name: Claude

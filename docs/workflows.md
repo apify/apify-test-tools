@@ -31,6 +31,11 @@ release, and test workflows below list the CLI commands they run.
 All of them run on `ubuntu-latest`. The jobs that need the repo's dependencies set up Node.js 24 and install them with
 `npm ci`, or with `pnpm install` when the repo has a `pnpm-lock.yaml` and no `package-lock.json`.
 
+The build and test jobs only read the repository: they declare `permissions: contents: read`, whatever the caller's
+token could do, and their checkout doesn't keep the token in `.git/config`. The one exception is the `platformTest` job
+of `public_pr-build-test.yaml`, which takes what the caller grants, see
+[Building from `pr-testing`](#building-from-pr-testing-opt-in).
+
 ## `public_pr-build-test.yaml`
 
 Validates a pull request with two parallel jobs. A new push to the same PR cancels the run in progress.
@@ -44,9 +49,10 @@ Validates a pull request with two parallel jobs. A new push to the same PR cance
    An Actor with only test changes is tested on its default build if the branch didn't change its code, or on the build
    an earlier run of the PR made, while that build exists. Otherwise it is built too. Cosmetic-only changes (README,
    CHANGELOG, schema formatting) need no tests, so they're not built.
-3. Runs [`test`](cli.md#running-tests-test) on the files that match `test-files-glob`, against the new and reused
+3. Installs the dependencies, only now, so no install script runs before the build. See [Secrets](#secrets).
+4. Runs [`test`](cli.md#running-tests-test) on the files that match `test-files-glob`, against the new and reused
    builds, so only the tests of those Actors run, each Actor with its test token. Failing tests are annotated on the PR.
-4. If the tests pass, caches the tested commit as the "last validated commit", with the builds the PR tested. The next
+5. If the tests pass, caches the tested commit as the "last validated commit", with the builds the PR tested. The next
    push to the PR then only builds and tests the Actors that changed since that commit (see `--since` in
    [`get-affected-actors`](cli.md#finding-affected-actors-get-affected-actors)). If GitHub evicts the cache, the next
    push checks and builds the whole branch again.
@@ -105,9 +111,9 @@ there instead. The build tokens then only need the BUILD permission.
 
 How a run with it works:
 
-1. Right after checkout, before any dependency is installed, the run copies the PR's code to `pr-testing`. This is the
-   only step that gets the GitHub token. The checkout keeps the token out of `.git/config`, so no later step can read
-   it.
+1. Once it has found the affected Actors, and before any dependency is installed, the run copies the PR's code to
+   `pr-testing`. This is the only step that gets the GitHub token. A run with nothing to build skips it, and never
+   waits for the lock.
 2. Only one run at a time builds from `pr-testing`. A run that finds another one still building waits for it, every 30
    seconds for up to 60 minutes, and logs which run it's waiting for. The lock is released when the holder's build
    step ends, however it ends.
@@ -167,8 +173,9 @@ Releases the Actors a push changed. Skipped when the head commit message contain
 | ---------------------- | ------ | ------- | ------------------------------------------------ |
 | `report-slack-channel` | string | `''`    | Slack channel for the release. Empty skips Slack |
 
-Secrets: `CONFIG_SECRETS` with each Actor's `buildTokenEnvVar`, `SLACK_BOT_TOKEN` when `report-slack-channel` is set,
-and optionally `NPM_TOKEN`.
+Secrets: `CONFIG_SECRETS` with each Actor's `buildTokenEnvVar`, and `SLACK_BOT_TOKEN` when `report-slack-channel` is
+set. Every step runs the bundled CLI, so the workflow installs no dependencies and doesn't use `NPM_TOKEN`. It still
+accepts it, so existing callers keep working.
 
 The next push doesn't retry a failed release: its "before" commit is the failed push's head, so the failed push's
 changes are skipped. Re-run the failed workflow run, or release the Actors manually.
@@ -393,6 +400,10 @@ a "changes requested" review of a PR Claude opened.
 
 Secrets: `ANTHROPIC_API_KEY`.
 
+The job can write code, PRs and issues, and get an OIDC token. Claude may install dependencies only with
+`npm ci --ignore-scripts`, so their install scripts don't run with those permissions. A tool you add in
+`extra_allowed_tools` that runs the repo's code, like `npm run e2e`, runs its dependencies' code with them too.
+
 ```yaml
 name: Claude
 
@@ -519,8 +530,19 @@ To find the token names, the steps read the config with the CLI's own parser, so
 `mode: "grouped"`, each group must declare a nonempty `buildTokenEnvVar` and `testTokenEnvVar` (there is no default),
 and an Actor entry can override either. The pre-v1 `tokenEnvVar` field is rejected.
 
-No job runs `npm ci` or `pnpm install` with Apify or Slack credentials in scope, so a postinstall script in the
-dependency tree can't read them. The `unitTest` job needs `NPM_TOKEN` only.
+No step runs `npm ci` or `pnpm install` with Apify or Slack credentials in scope, so a postinstall script in the
+dependency tree can't read them. Dependency code can still reach later steps of its job, so:
+
+- **Nothing that runs before it.** Finding the affected Actors and building them need only the bundled CLI, so
+  `public_pr-build-test.yaml` runs them before it installs the dependencies, and the build tokens never share a job
+  with code an install script left behind. `public_push-build-latest.yaml` installs no dependencies at all.
+- **No hijacking the later steps.** A step can make every later step of its job load code, by writing to
+  `$GITHUB_ENV` (e.g. `NODE_OPTIONS=--require /tmp/x.js`) or `$GITHUB_PATH` (e.g. a fake `node` or `jq`). The install
+  step fails, and drops the change, when anything in it wrote to either file. So does every command that gets Apify
+  tokens, which covers the tests and everything they import. The token wrapper also refuses to start when
+  `NODE_OPTIONS` is set.
+
+The `unitTest` job needs `NPM_TOKEN` only.
 
 ## Versioning
 

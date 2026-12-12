@@ -48,20 +48,21 @@ jobs:
     platformTest:
         if: ${{ !inputs.skip-platform-tests }}
         runs-on: ubuntu-latest
+        # No `permissions` here, unlike the other jobs: with use-pr-testing-branch this job pushes to pr-testing,
+        # which needs `contents: write` and `actions: read`. A job's permissions can't depend on an input, and asking
+        # for more than the caller grants fails the whole run at startup, so it takes what the caller grants. Only
+        # the publish step gets the token, and the checkout doesn't keep it.
         steps:
-            - name: Setup repository and dependencies
+            # Installs no dependencies yet: finding the affected Actors and building them need only the bundled CLI,
+            # so they run before any install script, and the build tokens never share the job with dependency code
+            # that ran before them. See "Secrets" in docs/workflows.md.
+            - name: Setup repository
               id: setup
               # `$/` loads the action from this repo at the commit this workflow was called at, so a caller
               # pinned to a SHA or a branch gets that commit's action and CLI, not whatever the major tag is on.
-              uses: $/.github/actions/checkout-restore-dependencies
+              uses: $/.github/actions/setup
               with:
-                  # Some repos use private npm packages, they need to pass NPM_TOKEN secret to this workflow
-                  npm-token: ${{ secrets.NPM_TOKEN }}
                   config-secrets: ${{ secrets.CONFIG_SECRETS }}
-                  # Fork PRs get a read-only token and no secrets, so they can't publish nor build, as before
-                  publish-pr-testing: ${{ inputs.use-pr-testing-branch && github.event.pull_request.head.repo.full_name == github.repository }}
-                  github-token: ${{ inputs.use-pr-testing-branch && github.token || '' }}
-                  pr-number: ${{ github.event.pull_request.number }}
 
             # The builds this PR made and tested are kept with it, so a later push that only changes tests reuses them
             - name: Pick last validated commit and its builds from cache
@@ -80,6 +81,7 @@ jobs:
             # Needs no tokens, it only reads git and apify-test-tools.config.json. The setup action checks out
             # the PR branch itself (not GitHub's merge commit), so the range ends at the branch's HEAD.
             - name: Find affected Actors
+              id: affected
               env:
                   # Branch names are attacker-controlled on fork PRs, so they reach the script as
                   # environment variables rather than being interpolated into it.
@@ -92,6 +94,19 @@ jobs:
                   # Actors with only test changes get the build that runs their tests in testChangedActors: the
                   # default build, or the build an earlier run of this PR made and stored in pr-builds.json
                   apify-test-tools get-affected-actors "${args[@]}" --stored-builds pr-builds.json > affected.json
+                  echo "needs-build=$(jq '(.functionallyChangedActors + .testChangedActors) | length > 0' affected.json)" >> "$GITHUB_OUTPUT"
+
+            # With use-pr-testing-branch, copies the PR's code to pr-testing once no other run builds from it, see
+            # publish-pr-testing.mjs. The only step that gets the GitHub token, and it runs before any dependency is
+            # installed. Skipped when there is nothing to build, so such a run never waits for the lock nor takes it.
+            # Fork PRs get a read-only token and no secrets, so they can't publish nor build, as before.
+            - name: Publish to the pr-testing branch
+              if: inputs.use-pr-testing-branch && github.event.pull_request.head.repo.full_name == github.repository && steps.affected.outputs.needs-build == 'true'
+              env:
+                  GITHUB_TOKEN: ${{ github.token }}
+                  PR_NUMBER: ${{ github.event.pull_request.number }}
+                  SCRIPTS_PATH: ${{ steps.setup.outputs.scripts-path }}
+              run: node "$SCRIPTS_PATH/publish-pr-testing.mjs"
 
             # Functional changes are built into the test version 0.99 that users never run. Actors with only test
             # changes reuse the build listed with them while it still exists, and are built otherwise. Cosmetic-only
@@ -117,6 +132,13 @@ jobs:
                         apify-test-tools build --version-number 0.99 "${source_branch[@]}" \
                         --require-env-vars-in-sync="$REQUIRE_ENV_VARS_IN_SYNC" \
                     | tee builds.json
+
+            # Only the tests need the repo's dependencies, so they're installed after the build
+            - name: Install dependencies
+              uses: $/.github/actions/install-dependencies
+              with:
+                  # Some repos use private npm packages, they need to pass NPM_TOKEN secret to this workflow
+                  npm-token: ${{ secrets.NPM_TOKEN }}
 
             # Runs the repo's test code and its whole import graph, so it gets only the tokens the tests run the Actors
             # with: each Actor's `testTokenEnvVar`.
@@ -153,11 +175,18 @@ jobs:
     unitTest:
         # TODO: only run on changes to code
         runs-on: ubuntu-latest
+        # Only reads the repository. Without this the job gets whatever the caller's token can do, which can be
+        # write access to everything
+        permissions:
+            contents: read
         steps:
-            - name: Setup repository and dependencies
+            - name: Setup repository
               # `$/` loads the action from this repo at the commit this workflow was called at, so a caller
               # pinned to a SHA or a branch gets that commit's action and CLI, not whatever the major tag is on.
-              uses: $/.github/actions/checkout-restore-dependencies
+              uses: $/.github/actions/setup
+
+            - name: Install dependencies
+              uses: $/.github/actions/install-dependencies
               with:
                   npm-token: ${{ secrets.NPM_TOKEN }}
 

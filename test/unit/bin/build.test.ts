@@ -390,9 +390,11 @@ describe('dry run', () => {
             await expect(runFixedBuilds()).resolves.toMatchObject({ updatesVersion: true });
         });
 
-        it('fails when the version does not exist, since only setup-test-version sets it up', async () => {
+        it('fails when the version does not exist, since building would create it without env vars or build tag', async () => {
             withTestVersion(null);
-            await expect(runFixedBuilds()).rejects.toThrow("Version 0.99 doesn't exist. Create it once with");
+            await expect(runFixedBuilds()).rejects.toThrow(
+                "Version 0.99 doesn't exist. Create it once in Apify Console",
+            );
         });
 
         it('fails when the test version carries the default build tag', async () => {

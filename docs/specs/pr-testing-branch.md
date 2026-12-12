@@ -1,6 +1,6 @@
 # Spec: Build PRs from a fixed `pr-testing` branch
 
-Status: implemented as an opt-in on `workflows-v1`, see [Opt-in](#opt-in). Default from `workflows-v2`. User docs: [Building from `pr-testing`](../workflows.md#building-from-pr-testing-opt-in) and [`setup-test-version`](../cli.md#setting-up-the-test-version-setup-test-version).
+Status: implemented as an opt-in on `workflows-v1`, see [Opt-in](#opt-in). Default from `workflows-v2`. User docs: [Building from `pr-testing`](../workflows.md#building-from-pr-testing-opt-in). `setup-test-version` (section 4) comes in a stacked PR; until then, `0.99` is set up in Apify Console, or pointed at `pr-testing` by the first opted-in build that still has a write token.
 
 ## Problem
 

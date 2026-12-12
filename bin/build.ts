@@ -125,9 +125,9 @@ export const assertEnvVarsMatchDefaultVersion = (
 
 /**
  * Guards a build from a fixed branch (`build --source-branch`), which CI runs with a token that may only build. The
- * version must already exist, set up by setup-test-version with its env vars and build tag, since creating it here
- * would need a token that can change the Actor and would leave both out. A test version must not carry the default
- * build tag, or every build of it would replace what users run.
+ * version must already exist, with its env vars and build tag, since creating it here would need a token that can
+ * change the Actor and would leave both out. A test version must not carry the default build tag, or every build of
+ * it would replace what users run.
  */
 export const assertFixedSourceVersion = (
     actorFullName: string,
@@ -137,14 +137,14 @@ export const assertFixedSourceVersion = (
 ) => {
     if (!version) {
         throw new Error(
-            `[${actorFullName}] Version ${versionNumber} doesn't exist. Create it once with ` +
-                `\`apify-test-tools setup-test-version\`, using a token that can change the Actor.`,
+            `[${actorFullName}] Version ${versionNumber} doesn't exist. Create it once in Apify Console, with the ` +
+                `default version's env vars and a build tag other than the default one.`,
         );
     }
     if (versionNumber !== defaultVersionNumber && version.buildTag === defaultBuildTag) {
         throw new Error(
             `[${actorFullName}] Version ${versionNumber} has the default build tag "${defaultBuildTag}", so its ` +
-                `builds would go to users. Run \`apify-test-tools setup-test-version\` to give it its own tag.`,
+                `builds would go to users. Give it its own build tag in Apify Console.`,
         );
     }
 };
@@ -159,8 +159,8 @@ const explainVersionUpdateError = (
     if (!(error instanceof ApifyApiError) || (error.statusCode !== 401 && error.statusCode !== 403)) return error;
     return new Error(
         `[${actorFullName}] Can't point version ${versionNumber} at ${gitRepoUrl}: the token isn't allowed to ` +
-            `change the Actor, e.g. because it may only build. Point the version there once with a token that can, ` +
-            `with \`apify-test-tools setup-test-version\` for the test version or in Apify Console. (${error.message})`,
+            `change the Actor, e.g. because it may only build. Point the version there once, in Apify Console or ` +
+            `with a token that can change the Actor. (${error.message})`,
     );
 };
 
@@ -179,8 +179,6 @@ export class ApifyBuilder {
         }
         return actorInfo;
     };
-
-    getActorClient = () => this.apifyClient.actor(this.actorFullName);
 
     getDefaultVersionAndTag = async () => resolveDefaultVersion(this.actorFullName, await this.getActorInfo());
 

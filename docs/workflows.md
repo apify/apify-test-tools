@@ -106,8 +106,7 @@ there instead. The build tokens then only need the BUILD permission.
 How a run with it works:
 
 1. Right after checkout, before any dependency is installed, the run copies the PR's code to `pr-testing`. This is the
-   only step that gets the GitHub token. The checkout keeps the token out of `.git/config`, so no later step can read
-   it.
+   only step that gets the GitHub token.
 2. Only one run at a time builds from `pr-testing`. A run that finds another one still building waits for it, every 30
    seconds for up to 60 minutes, and logs which run it's waiting for. The lock is released when the holder's build
    step ends, however it ends.
@@ -120,9 +119,9 @@ files, and Actor builds don't read that folder. Fork PRs can't publish, as they 
 
 To opt a repository in:
 
-1. Run [`setup-test-version`](cli.md#setting-up-the-test-version-setup-test-version) once, with tokens that can change
-   the Actors. It points `0.99` at `pr-testing`, gives it the build tag `pr-testing`, and copies the default version's
-   plain env vars. Add the secret env vars it lists in Apify Console.
+1. In Apify Console, check that every Actor has a version `0.99`, with the default version's env vars and a build tag
+   other than the default one (usually `latest`). Most have one from earlier PRs. Builds from `pr-testing` fail
+   without it.
 2. If a branch ruleset covers every branch (for example, blocking force pushes), exclude `pr-testing` from it.
 3. Turn the input on, and grant the permissions on the calling job. A reusable workflow can't ask for them itself
    without breaking every caller that doesn't opt in:
@@ -140,12 +139,17 @@ To opt a repository in:
                 CONFIG_SECRETS: ...
     ```
 
-4. Once a PR passes, replace the build tokens in `CONFIG_SECRETS` with tokens that only have the BUILD permission, here
-   and in [`public_push-build-latest.yaml`](#public_push-build-latestyaml). Its build only changes the default version
-   when the version doesn't point at the branch it builds already.
+    Keep the build tokens that can change the Actors for now: the first time a PR builds an Actor, its `0.99` gets
+    pointed at `pr-testing`.
 
-Re-run `setup-test-version` when you add an Actor or move one to another folder. Until then, its build fails with
-a message that says so.
+4. Once each Actor's `0.99` builds from `pr-testing` (a PR built it, or you set its Git URL in Apify Console to
+   `<repo>#pr-testing`, with `:<folder>` for an Actor in a subfolder), replace the build tokens in `CONFIG_SECRETS` with
+   tokens that only have the BUILD permission, here and in
+   [`public_push-build-latest.yaml`](#public_push-build-latestyaml). Its build only changes the default version when
+   the version doesn't point at the branch it builds already.
+
+When you add an Actor or move one to another folder, point its `0.99` at `pr-testing` the same way. Until then, its
+build fails with a message that says so.
 
 To opt out, turn the input off and give the PR workflow a token that can change the Actors again. The next run points
 `0.99` back at the PR's branch.

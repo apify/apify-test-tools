@@ -17,7 +17,6 @@ inputs:
         description: >-
             'true' copies the checked-out PR code to the pr-testing branch, once no other run builds from it, before
             any dependency is installed. See .github/scripts/publish-pr-testing.mjs. Needs github-token and pr-number.
-            It also keeps the token out of .git/config, so no later step can read it.
         required: false
         default: 'false'
     github-token:
@@ -57,9 +56,10 @@ runs:
               # We want to test our branch, not GitHub's fake merge commit (we must test that before merging anyway)
               # head_ref must be used for pull_request but for push and schedule events we have to use ref to get the branch name
               ref: ${{ github.head_ref || github.ref }}
-              # The checkout keeps the job's token in .git/config by default, where any later step could read it.
-              # Publishing to pr-testing needs a token that can push, so then it's passed to that one step instead.
-              persist-credentials: ${{ inputs.publish-pr-testing != 'true' }}
+              # By default the checkout saves the job's token in .git/config, where every later step, dependency
+              # install scripts and the repo's tests included, could read it. No step here needs it there: the
+              # pr-testing publish step gets it as an input, and nothing else pushes or fetches.
+              persist-credentials: false
 
         - name: Use Node.js 24
           uses: actions/setup-node@v5

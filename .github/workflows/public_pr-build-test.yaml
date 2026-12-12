@@ -19,9 +19,8 @@ on:
                 default: true
                 required: false
             # Opt-in: copy the PR code to the fixed pr-testing branch and build 0.99 from there, so the build tokens
-            # only need the BUILD permission. Needs `contents: write` and `actions: read` on the calling job, and
-            # 0.99 set up with `apify-test-tools setup-test-version`. See "Building from pr-testing" in
-            # docs/workflows.md.
+            # only need the BUILD permission. Needs `contents: write` and `actions: read` on the calling job. See
+            # "Building from pr-testing" in docs/workflows.md.
             use-pr-testing-branch:
                 type: boolean
                 default: false

@@ -284,8 +284,7 @@ building, it checks that:
 - `origin/<branch>` holds the checked-out code: its files are `HEAD`'s, or `HEAD`'s without `.github/`, as the PR
   workflow publishes them. Otherwise the build wouldn't contain the code the tests then check. Fetch or push the branch
   first.
-- The version exists. [`setup-test-version`](#setting-up-the-test-version-setup-test-version) creates it with the right
-  build tag and env vars, which `build` doesn't set.
+- The version exists. Creating it would leave out its env vars and build tag, which `build` doesn't set.
 - A version other than the default one doesn't have the default build tag (usually `latest`). Otherwise every build of
   it would go to users.
 
@@ -309,53 +308,6 @@ APIFY_TOKEN_JOHN_DOE=<token> npx @apify/test-tools build-from-local --actors joh
 | `--ignore`                   | none    | Never build these Actors                                                                                 |
 | `--require-env-vars-in-sync` | `false` | Fail unless the env var names of `0.98` match the default version's, see [Env var check](#env-var-check) |
 | `--dry-run`                  | `false` | Check the token, the Actor, and the zipped sources without uploading or building                         |
-
-## Setting up the test version (`setup-test-version`)
-
-Points each Actor's test version (`0.99`) at a fixed branch (`pr-testing`) for good, so CI can build it with a token
-that only has the BUILD permission (see [Building from `pr-testing`](workflows.md#building-from-pr-testing-opt-in)).
-Run it once per repository, with tokens that can change the Actors, and again when you add an Actor or move one to
-another folder. Running it again changes nothing that's already set up.
-
-```bash
-APIFY_TOKEN_JOHN_DOE=<token> npx @apify/test-tools setup-test-version --dry-run
-APIFY_TOKEN_JOHN_DOE=<token> npx @apify/test-tools setup-test-version
-```
-
-For each Actor, it:
-
-- creates the version, or updates it, to build from `<origin>#pr-testing[:folder]`, after the same
-  [Repository check](#repository-check) as `build`;
-- gives it the build tag `pr-testing`. It refuses to set up the default version itself;
-- copies the default version's plain env vars it doesn't have. It never changes or removes the env vars it has. The API
-  doesn't return secret values, so it lists the secret env vars to add in Apify Console, and the env vars only the test
-  version has.
-
-| Flag               | Default             | Meaning                                                             |
-| ------------------ | ------------------- | ------------------------------------------------------------------- |
-| `--version-number` | `0.99`              | The test version to set up                                          |
-| `--source-branch`  | `pr-testing`        | The branch it builds from                                           |
-| `--actors`         | all                 | Only set up these Actors                                            |
-| `--ignore`         | none                | Never set up these Actors                                           |
-| `--repo-url`       | the `origin` remote | Repository to build from, see [Repository check](#repository-check) |
-| `--dry-run`        | `false`             | See [Dry runs](#dry-runs---dry-run)                                 |
-
-It prints what it did for each Actor:
-
-```json
-[
-    {
-        "actorFullName": "john.doe/my-actor",
-        "versionNumber": "0.99",
-        "gitRepoUrl": "git@github.com:john-doe/actors#pr-testing:actors/my-actor",
-        "buildTag": "pr-testing",
-        "version": "updated",
-        "copiedEnvVars": ["MAX_ITEMS"],
-        "secretEnvVarsToAdd": ["API_KEY"],
-        "extraEnvVars": []
-    }
-]
-```
 
 ## Releasing Actors
 

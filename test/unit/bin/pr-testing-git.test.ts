@@ -11,23 +11,23 @@ describe('isSameGitSource', () => {
     it('matches the same repository and branch in another URL form', () => {
         expect(
             isSameGitSource(
-                'https://github.com/Org/Repo.git#pr-testing:actors/a',
-                'git@github.com:org/repo#pr-testing:actors/a',
+                'https://github.com/Org/Repo.git#apify-test-tools/pr-testing:actors/a',
+                'git@github.com:org/repo#apify-test-tools/pr-testing:actors/a',
             ),
         ).toBe(true);
     });
 
     it.each([
         ['another branch', 'git@github.com:org/repo#feature:actors/a'],
-        ['another folder', 'git@github.com:org/repo#pr-testing:actors/b'],
-        ['no folder', 'git@github.com:org/repo#pr-testing'],
-        ['another repository', 'git@github.com:org/fork#pr-testing:actors/a'],
+        ['another folder', 'git@github.com:org/repo#apify-test-tools/pr-testing:actors/b'],
+        ['no folder', 'git@github.com:org/repo#apify-test-tools/pr-testing'],
+        ['another repository', 'git@github.com:org/fork#apify-test-tools/pr-testing:actors/a'],
     ])('does not match %s', (_, other) => {
-        expect(isSameGitSource(other, 'git@github.com:org/repo#pr-testing:actors/a')).toBe(false);
+        expect(isSameGitSource(other, 'git@github.com:org/repo#apify-test-tools/pr-testing:actors/a')).toBe(false);
     });
 
     it('does not match a version without a Git URL', () => {
-        expect(isSameGitSource(undefined, 'git@github.com:org/repo#pr-testing')).toBe(false);
+        expect(isSameGitSource(undefined, 'git@github.com:org/repo#apify-test-tools/pr-testing')).toBe(false);
     });
 });
 

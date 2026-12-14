@@ -279,8 +279,8 @@ The CLI leaves the check off by default, so a one-off build (for example, of a d
 ### Building from a fixed branch (`--source-branch`)
 
 `--source-branch <branch>` builds from that branch of the remote instead of the checked-out one. That's how
-[`public_pr-build-test.yaml`](workflows.md#building-from-pr-testing-opt-in) builds `0.99` from `pr-testing`. Before
-building, it checks that:
+[`public_pr-build-test.yaml`](workflows.md#building-from-the-fixed-branch-opt-in) builds `0.99` from
+`apify-test-tools/pr-testing`. Before building, it checks that:
 
 - `origin/<branch>` holds the checked-out code: its files are `HEAD`'s, or `HEAD`'s without `.github/`, as the PR
   workflow publishes them. Otherwise the build wouldn't contain the code the tests then check. Fetch or push the branch
@@ -316,7 +316,8 @@ with `"finished": false`:
 ```
 
 [`test`](#running-tests-test) waits for those builds to succeed before it runs any test. The PR workflow uses this to
-hold `pr-testing` only while the builds clone it, and installs the dependencies while they build.
+hold the lock on `apify-test-tools/pr-testing` only while the builds clone it, and installs the dependencies while they
+build.
 
 ## Build from local source (`build-from-local`)
 

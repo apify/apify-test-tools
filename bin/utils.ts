@@ -93,16 +93,20 @@ export class GitCommandError extends Error {
 /** Runs Git asynchronously, passing each argument directly to Git without a shell. */
 export const runGitCommand = async (
     args: string[],
-    { cwd, operation }: { cwd?: string; operation?: string } = {},
+    // env is added to this process's environment, e.g. GIT_INDEX_FILE for a throwaway index
+    { cwd, operation, env }: { cwd?: string; operation?: string; env?: Record<string, string> } = {},
 ): Promise<string> => {
     logger.debug('git', args);
-    const { stdout } = await execFileAsync('git', args, { cwd, encoding: 'utf8', maxBuffer: 100 * 1024 * 1024 }).catch(
-        (error: unknown) => {
-            const err = new GitCommandError(args, error, operation);
-            logger.debug('git command failed:\n', err);
-            throw err;
-        },
-    );
+    const { stdout } = await execFileAsync('git', args, {
+        cwd,
+        encoding: 'utf8',
+        maxBuffer: 100 * 1024 * 1024,
+        env: env ? { ...process.env, ...env } : undefined,
+    }).catch((error: unknown) => {
+        const err = new GitCommandError(args, error, operation);
+        logger.debug('git command failed:\n', err);
+        throw err;
+    });
     return stdout.trim();
 };
 

@@ -336,7 +336,7 @@ describe('dry run', () => {
     });
 
     describe('building from a fixed source branch', () => {
-        const PR_TESTING_URL = `${REPO_URL}#pr-testing:actors/a`;
+        const PR_TESTING_URL = `${REPO_URL}#apify-test-tools/pr-testing:actors/a`;
         // null leaves the test version out
         const withTestVersion = (testVersion: Partial<ApifyClientTypes.ActorVersion> | null = {}) => {
             actorInfo = makeActorInfo({
@@ -366,7 +366,7 @@ describe('dry run', () => {
                 actorConfigs: [actorConfig],
                 repoUrl: REPO_URL,
                 shouldVerifyRepoUrl: true,
-                branch: 'pr-testing',
+                branch: 'apify-test-tools/pr-testing',
                 isFixedSourceBranch: true,
                 dryRun: true,
                 versionNumber,
@@ -537,7 +537,11 @@ describe('createVersionAndBuild', () => {
     const startBuild = vi.fn(async () => ({ id: 'build-id', actId: 'actor-id', buildNumber: '0.99.3' }));
     const actorInfo = makeActorInfo({
         versions: [
-            { versionNumber: '0.99', sourceType: ActorSourceType.GitRepo, gitRepoUrl: `${REPO_URL}#pr-testing` },
+            {
+                versionNumber: '0.99',
+                sourceType: ActorSourceType.GitRepo,
+                gitRepoUrl: `${REPO_URL}#apify-test-tools/pr-testing`,
+            },
         ],
     });
     const version: ApifyClientTypes.ActorVersion = {

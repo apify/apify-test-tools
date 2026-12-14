@@ -1,6 +1,8 @@
-# Spec: Build PRs from a fixed `pr-testing` branch
+# Spec: Build PRs from a fixed `apify-test-tools/pr-testing` branch
 
-Status: implemented as an opt-in on `workflows-v1`, see [Opt-in](#opt-in). Default from `workflows-v2`. User docs: [Building from `pr-testing`](../workflows.md#building-from-pr-testing-opt-in). `setup-test-version` (section 4) comes in a stacked PR; until then, `0.99` is set up in Apify Console, or pointed at `pr-testing` by the first opted-in build that still has a write token.
+The branch is `apify-test-tools/pr-testing`, "pr-testing" for short below. The `apify-test-tools/` prefix says a tool owns it, keeps it apart from the repo's own branches, and lets one ruleset exclusion, `apify-test-tools/**`, cover it.
+
+Status: implemented as an opt-in on `workflows-v1`, see [Opt-in](#opt-in). Default from `workflows-v2`. User docs: [Building from the fixed branch](../workflows.md#building-from-the-fixed-branch-opt-in). `setup-test-version` (section 4) comes in a stacked PR; until then, `0.99` is set up in Apify Console, or pointed at `apify-test-tools/pr-testing` by the first opted-in build that still has a write token.
 
 ## Problem
 
@@ -12,10 +14,10 @@ The master workflow does the same for the default version. It also rewrites `git
 
 Every version that CI builds points at a fixed branch, set once and never changed by CI:
 
-| Version          | Source                       | Who moves the branch                            |
-| ---------------- | ---------------------------- | ----------------------------------------------- |
-| default (prod)   | `<repo>#master[:folder]`     | merges, as today                                |
-| `0.99` (testing) | `<repo>#pr-testing[:folder]` | the PR workflow, which copies the PR code there |
+| Version          | Source                                        | Who moves the branch                            |
+| ---------------- | --------------------------------------------- | ----------------------------------------------- |
+| default (prod)   | `<repo>#master[:folder]`                      | merges, as today                                |
+| `0.99` (testing) | `<repo>#apify-test-tools/pr-testing[:folder]` | the PR workflow, which copies the PR code there |
 
 CI only starts builds. Every Apify token CI uses needs just the Actor **BUILD** permission, plus reading the Actor and its builds. That covers `delete-old-builds` too. No CI token can change Actor settings any more.
 
@@ -34,7 +36,7 @@ jobs:
     test:
         # Only needed with use-pr-testing-branch
         permissions:
-            contents: write # push pr-testing
+            contents: write # push apify-test-tools/pr-testing
             actions: read # read the lock holder's run
         uses: apify/apify-test-tools/.github/workflows/public_pr-build-test.yaml@workflows-v1
         with:
@@ -43,16 +45,16 @@ jobs:
             CONFIG_SECRETS: ... # can now be BUILD-only tokens
 ```
 
-The input is a boolean, not a branch name. The branch is always `pr-testing`, so a typo or a bad copy-paste can't force-push PR code to `master` with a write token.
+The input is a boolean, not a branch name. The branch is always `apify-test-tools/pr-testing`, so a typo or a bad copy-paste can't force-push PR code to `master` with a write token.
 
-| `use-pr-testing-branch` | `false` (default)                   | `true`                                                     |
-| ----------------------- | ----------------------------------- | ---------------------------------------------------------- |
-| checkout                | as today                            | `persist-credentials: false`                               |
-| publish + lock step     | not run                             | runs after checkout, before install                        |
-| `build` call            | `--version-number 0.99`, as today   | `--version-number 0.99 --source-branch pr-testing`         |
-| `0.99` source           | rewritten to the PR branch each run | fixed to `#pr-testing`, rewritten only if it's wrong       |
-| Apify token             | write                               | BUILD-only is enough                                       |
-| GitHub token            | whatever the caller gives, unused   | `contents: write` + `actions: read`, used by one step only |
+| `use-pr-testing-branch` | `false` (default)                   | `true`                                                                |
+| ----------------------- | ----------------------------------- | --------------------------------------------------------------------- |
+| checkout                | as today                            | `persist-credentials: false`                                          |
+| publish + lock step     | not run                             | runs after checkout, before install                                   |
+| `build` call            | `--version-number 0.99`, as today   | `--version-number 0.99 --source-branch apify-test-tools/pr-testing`   |
+| `0.99` source           | rewritten to the PR branch each run | fixed to `#apify-test-tools/pr-testing`, rewritten only if it's wrong |
+| Apify token             | write                               | BUILD-only is enough                                                  |
+| GitHub token            | whatever the caller gives, unused   | `contents: write` + `actions: read`, used by one step only            |
 
 ### Why the permissions live in the caller
 
@@ -74,8 +76,8 @@ When the switch is on and the grant is missing, the publish step fails with: "us
 
 For each repo:
 
-1. Run `setup-test-version` locally with a write token. This repoints `0.99` and sets its build tag and env vars. The first PR run creates `pr-testing`.
-2. Add the ruleset exception for `pr-testing`, if the repo has a ruleset covering all branches.
+1. Run `setup-test-version` locally with a write token. This repoints `0.99` and sets its build tag and env vars. The first PR run creates `apify-test-tools/pr-testing`.
+2. Add the ruleset exception for `apify-test-tools/pr-testing`, if the repo has a ruleset covering all branches.
 3. Set `use-pr-testing-branch: true` and the permissions in the PR caller. Merge, and check one PR.
 4. Swap the build tokens in `CONFIG_SECRETS` for BUILD-only ones, in both the PR caller and the master caller.
 
@@ -83,7 +85,7 @@ Step 4 comes last on purpose. Until then, a write token still works in either mo
 
 ### Opting out
 
-Set the input back to `false` and give the PR caller a write token again. The next PR run repoints `0.99` to its branch, as today. `pr-testing` can then be deleted.
+Set the input back to `false` and give the PR caller a write token again. The next PR run repoints `0.99` to its branch, as today. `apify-test-tools/pr-testing` can then be deleted.
 
 ### `workflows-v2`
 
@@ -125,12 +127,12 @@ Fork PRs get no secrets and a read-only token. The publish step is skipped for t
 
 ## 2. Lock
 
-Two PRs can't use `pr-testing` at once. If PR B pushes before PR A's build has cloned the repo, A's build contains B's code. The race exists today too, between `version.update` and `build`.
+Two PRs can't use `apify-test-tools/pr-testing` at once. If PR B pushes before PR A's build has cloned the repo, A's build contains B's code. The race exists today too, between `version.update` and `build`.
 
-**The tip of `pr-testing` is the lock.** Each commit the PR workflow pushes there carries the run that pushed it:
+**The tip of `apify-test-tools/pr-testing` is the lock.** Each commit the PR workflow pushes there carries the run that pushed it:
 
 ```
-pr-testing: org/repo#123 @ 3f2a9c1
+apify-test-tools/pr-testing: org/repo#123 @ 3f2a9c1
 
 PR-Head: 3f2a9c1...
 Run: 1234567890/1
@@ -147,9 +149,9 @@ held = any job that is not completed and has that step with status != completed
 
 **To acquire,** loop:
 
-1. `git fetch origin pr-testing`, then read `Run:` from the tip. A missing trailer means free, for example on the commit `setup-test-version` created.
+1. `git fetch origin apify-test-tools/pr-testing`, then read `Run:` from the tip. A missing trailer means free, for example on the commit `setup-test-version` created.
 2. If the lock is held, wait 30 s and go back to 1. After 60 min, give up with an error that names the holder's run URL.
-3. If it's free, push with `git push --force-with-lease=pr-testing:<tip seen in 1> origin <new>:pr-testing`. This is an atomic compare-and-swap: if another run pushed first, the push is rejected and the loop goes back to 1.
+3. If it's free, push with `git push --force-with-lease=apify-test-tools/pr-testing:<tip seen in 1> origin <new>:apify-test-tools/pr-testing`. This is an atomic compare-and-swap: if another run pushed first, the push is rejected and the loop goes back to 1.
 
 **To release, do nothing.** The lock is free as soon as the holder's Build step finishes: succeeded, failed, skipped or cancelled. A killed runner or a cancelled run ends its job too. So there's:
 
@@ -157,19 +159,19 @@ held = any job that is not completed and has that step with status != completed
 - no stale-lock timeout, and
 - no write token needed after `npm ci`.
 
-The lock is held from the push until every Apify build has cloned `pr-testing` and started its Docker build: `build --wait-until docker-build` returns then, which ends the step. Waiting past the clone until the Docker build adds a second or so, and lets the platform's `actor.json` and schema checks still fail the Build step. Each build's log names the commit it cloned (`Cloned commit ID: <sha>`), and `build` fails if it isn't the commit the run pushed. The rest of the build, the dependency install and the tests don't hold it.
+The lock is held from the push until every Apify build has cloned `apify-test-tools/pr-testing` and started its Docker build: `build --wait-until docker-build` returns then, which ends the step. Waiting past the clone until the Docker build adds a second or so, and lets the platform's `actor.json` and schema checks still fail the Build step. Each build's log names the commit it cloned (`Cloned commit ID: <sha>`), and `build` fails if it isn't the commit the run pushed. The rest of the build, the dependency install and the tests don't hold it.
 
 Rejected ways to release it sooner: reading the holder's job log for a "cloned" line from another run (the API answers 404 until the job ends, checked in a spike), and having the CLI push a release marker (it would need the GitHub token in the build step).
 
-The wait is logged as "waiting for pr-testing, held by <run URL>", so a slow check explains itself.
+The wait is logged as "waiting for apify-test-tools/pr-testing, held by <run URL>", so a slow check explains itself.
 
 `GITHUB_TOKEN` allows 1,000 API requests per hour per repo. One request every 30 s is 120 per hour for each waiting run.
 
-## 3. Workflow files: strip `.github` from `pr-testing`
+## 3. Workflow files: strip `.github` from `apify-test-tools/pr-testing`
 
 GitHub refuses a push from `GITHUB_TOKEN` that changes `.github/workflows/*`, because that token can't get the `workflows` permission.
 
-Two passes wouldn't fix this. The check looks at what the push changes on `pr-testing`, and `pr-testing` jumps between unrelated PRs all the time:
+Two passes wouldn't fix this. The check looks at what the push changes on `apify-test-tools/pr-testing`, and `apify-test-tools/pr-testing` jumps between unrelated PRs all the time:
 
 - PR A was based on master from before a workflow change.
 - PR B is based on master from after it.
@@ -177,7 +179,7 @@ Two passes wouldn't fix this. The check looks at what the push changes on `pr-te
 
 Any pair of PRs whose `.github/workflows` differ would hit this, so it would come and go at random.
 
-The fix: the commit pushed to `pr-testing` is the PR head's tree with `.github/` removed, and its parent is the previous `pr-testing` tip. The workflow files on `pr-testing` then never change, so the refusal can't happen. Actor builds don't read `.github/`.
+The fix: the commit pushed to `apify-test-tools/pr-testing` is the PR head's tree with `.github/` removed, and its parent is the previous `apify-test-tools/pr-testing` tip. The workflow files on `apify-test-tools/pr-testing` then never change, so the refusal can't happen. Actor builds don't read `.github/`.
 
 ```bash
 export GIT_INDEX_FILE="$RUNNER_TEMP/pr-testing.index"
@@ -187,7 +189,7 @@ tree=$(git write-tree)
 commit=$(git commit-tree "$tree" -p "$prev_tip" -m "$message")   # message as in 2
 ```
 
-Pushes made with `GITHUB_TOKEN` don't trigger `on: push` workflows, so `pr-testing` doesn't run anything by itself.
+Pushes made with `GITHUB_TOKEN` don't trigger `on: push` workflows, so `apify-test-tools/pr-testing` doesn't run anything by itself.
 
 ## 4. One-off setup: `apify-test-tools setup-test-version`
 
@@ -195,10 +197,10 @@ A human runs this locally with a token that has write. It's idempotent, has `--d
 
 - Creates or updates `0.99` with:
     - `sourceType: GIT_REPO`;
-    - `gitRepoUrl: <origin>#pr-testing[:folder]`, where the repo is checked against the default version's, like `assertRepoUrlMatchesDefaultVersion` does today;
+    - `gitRepoUrl: <origin>#apify-test-tools/pr-testing[:folder]`, where the repo is checked against the default version's, like `assertRepoUrlMatchesDefaultVersion` does today;
     - an **explicit build tag** `pr-testing`. The command refuses the Actor's default build tag: if `0.99` ever carried `latest`, PR code would go to users.
 - Copies env vars from the default version. The API redacts secret values, so the command creates secret variables with placeholder values and lists them for the human to fill in through the Console. The `require-env-vars-in-sync` check keeps catching drift afterwards.
-  It doesn't touch the default version: master's `build` already skips the update when the default version points at `#master`, which it does after any earlier release. It doesn't create `pr-testing` either; the first PR run does.
+  It doesn't touch the default version: master's `build` already skips the update when the default version points at `#master`, which it does after any earlier release. It doesn't create `apify-test-tools/pr-testing` either; the first PR run does.
 
 Most Actors already have a `0.99` pointing at whichever PR branch was tested last, so for them this is a repoint.
 
@@ -245,11 +247,11 @@ Once a repo has opted in, every Apify token its CI uses can be a BUILD-only scop
 
 ## 7. Smaller items
 
-- **Rulesets:** `pr-testing` needs an exception wherever a ruleset covers all branches, for example to block force pushes or require PRs. `GITHUB_TOKEN` can't bypass a ruleset otherwise.
-- **Stale-branch cleanup** must skip `pr-testing`.
-- **GitHub UI:** collaborators may see a "pr-testing had recent pushes — Compare & pull request" banner. It's cosmetic.
+- **Rulesets:** `apify-test-tools/pr-testing` needs an exception wherever a ruleset covers all branches, for example to block force pushes or require PRs. `GITHUB_TOKEN` can't bypass a ruleset otherwise.
+- **Stale-branch cleanup** must skip `apify-test-tools/pr-testing`.
+- **GitHub UI:** collaborators may see a "apify-test-tools/pr-testing had recent pushes — Compare & pull request" banner. It's cosmetic.
 - **Dependabot PRs** run with a read-only token by default. The `permissions:` key in the caller can raise it, but check that in the spike.
-- **Private repos:** Apify reads `pr-testing` with the same deploy key it uses today.
+- **Private repos:** Apify reads `apify-test-tools/pr-testing` with the same deploy key it uses today.
 
 ## Rollout
 

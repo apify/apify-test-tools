@@ -103,7 +103,7 @@ const buildOptions = {
 } as const satisfies Record<string, Options>;
 
 /**
- * Build from a fixed branch rather than the checked-out one, e.g. pr-testing, where the PR workflow copies each PR's
+ * Build from a fixed branch rather than the checked-out one, e.g. apify-test-tools/pr-testing, where the PR workflow copies each PR's
  * code. The version must already exist, and once it builds from the branch, the build needs no permission to change
  * the Actor. The branch must hold the checked-out code.
  */

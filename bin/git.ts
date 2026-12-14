@@ -96,7 +96,7 @@ export const getCurrentBranch = async (): Promise<string> => {
  * The branch the PR workflow copies each PR's code to when `use-pr-testing-branch` is on. The test version (0.99)
  * builds from it permanently, so CI only starts builds and never changes the version.
  */
-export const PR_TESTING_BRANCH = 'pr-testing';
+export const PR_TESTING_BRANCH = 'apify-test-tools/pr-testing';
 
 /**
  * The directory left out of what the PR workflow pushes to the pr-testing branch. GitHub refuses pushes from the

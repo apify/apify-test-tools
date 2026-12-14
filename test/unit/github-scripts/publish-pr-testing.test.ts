@@ -42,7 +42,7 @@ describe('run trailer', () => {
             headSha: 'abcdef1234567890',
             run: OTHER_RUN,
         });
-        expect(message).toContain('pr-testing: org/repo#12 @ abcdef1');
+        expect(message).toContain('apify-test-tools/pr-testing: org/repo#12 @ abcdef1');
         expect(message).toContain('PR-Head: abcdef1234567890');
         expect(parseRunTrailer(message)).toStrictEqual(OTHER_RUN);
     });
@@ -162,7 +162,9 @@ describe('publishWithLock', () => {
         await publish(ops);
         expect(ops.listJobs).toHaveBeenCalledWith(OTHER_RUN);
         expect(ops.sleep).toHaveBeenCalledTimes(1);
-        expect(ops.log).toHaveBeenCalledWith('Waiting for pr-testing, held by https://example.com/runs/100');
+        expect(ops.log).toHaveBeenCalledWith(
+            'Waiting for apify-test-tools/pr-testing, held by https://example.com/runs/100',
+        );
         expect(ops.createCommit).toHaveBeenCalledWith('tip-sha', 'message');
     });
 
@@ -249,7 +251,7 @@ describe('createOperations on a real repository', () => {
         );
         await expect(ops.push(first, undefined)).resolves.toBe('pushed');
         await expect(ops.fetchTip()).resolves.toBe(first);
-        expect(git('rev-parse', 'refs/remotes/origin/pr-testing')).toBe(first);
+        expect(git('rev-parse', 'refs/remotes/origin/apify-test-tools/pr-testing')).toBe(first);
         expect(git('ls-tree', '--name-only', first)).toBe('src');
         expect(parseRunTrailer(await ops.readMessage(first))).toStrictEqual(OWN_RUN);
 
@@ -260,6 +262,6 @@ describe('createOperations on a real repository', () => {
         await expect(ops.push(second, 'f'.repeat(40))).resolves.toBe('tip-moved');
         await expect(ops.fetchTip()).resolves.toBe(first);
         await expect(ops.push(second, first)).resolves.toBe('pushed');
-        expect(gitIn(remoteDir, 'rev-parse', 'refs/heads/pr-testing')).toBe(second);
+        expect(gitIn(remoteDir, 'rev-parse', 'refs/heads/apify-test-tools/pr-testing')).toBe(second);
     });
 });

@@ -42,7 +42,12 @@ describe('build and notify CLI', () => {
     });
 
     it('builds nothing for an empty list from a fixed source branch, without needing the branch', () => {
-        const result = runBuild('{"actors":[]}', ['--version-number', '0.99', '--source-branch', 'pr-testing']);
+        const result = runBuild('{"actors":[]}', [
+            '--version-number',
+            '0.99',
+            '--source-branch',
+            'apify-test-tools/pr-testing',
+        ]);
         expect(result.status, result.stderr).toBe(0);
         expect(JSON.parse(result.stdout)).toStrictEqual([]);
     });

@@ -13,7 +13,7 @@ vi.mock('apify-client', async (importOriginal) => {
 const ACTOR = 'owner/actor';
 const REPO_URL = 'git@github.com:owner/repo';
 const TOKEN_ENV_VAR = 'APIFY_TOKEN_SETUP';
-const PR_TESTING_URL = `${REPO_URL}#pr-testing:actors/a`;
+const PR_TESTING_URL = `${REPO_URL}#apify-test-tools/pr-testing:actors/a`;
 
 const actorConfig = {
     actorFullName: ACTOR,
@@ -72,7 +72,7 @@ describe('setupTestVersions', () => {
             repoUrl: REPO_URL,
             shouldVerifyRepoUrl: true,
             versionNumber,
-            sourceBranch: 'pr-testing',
+            sourceBranch: 'apify-test-tools/pr-testing',
             dryRun,
         });
 
@@ -157,7 +157,7 @@ describe('setupTestVersions', () => {
                 repoUrl: 'git@github.com:fork/repo',
                 shouldVerifyRepoUrl: true,
                 versionNumber: '0.99',
-                sourceBranch: 'pr-testing',
+                sourceBranch: 'apify-test-tools/pr-testing',
                 dryRun: false,
             }),
         ).rejects.toThrow('Repository mismatch');

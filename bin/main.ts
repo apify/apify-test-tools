@@ -105,9 +105,9 @@ const buildOptions = {
 } as const satisfies Record<string, Options>;
 
 /**
- * Build from a fixed branch rather than the checked-out one, e.g. pr-testing, where the PR workflow copies each PR's
- * code. The version must already build from it (see setup-test-version), so the build needs no permission to change
- * the Actor, and the branch must hold the checked-out code.
+ * Build from a fixed branch rather than the checked-out one, e.g. apify-test-tools/pr-testing, where the PR workflow
+ * copies each PR's code. The version must already build from it (see setup-test-version), so the build needs no
+ * permission to change the Actor, and the branch must hold the checked-out code.
  */
 const sourceBranchOptions = {
     'source-branch': {

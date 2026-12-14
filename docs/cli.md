@@ -279,8 +279,8 @@ The CLI leaves the check off by default, so a one-off build (for example, of a d
 ### Building from a fixed branch (`--source-branch`)
 
 `--source-branch <branch>` builds from that branch of the remote instead of the checked-out one. That's how
-[`public_pr-build-test.yaml`](workflows.md#building-from-pr-testing-opt-in) builds `0.99` from `pr-testing`. Before
-building, it checks that:
+[`public_pr-build-test.yaml`](workflows.md#building-from-the-fixed-branch-opt-in) builds `0.99` from
+`apify-test-tools/pr-testing`. Before building, it checks that:
 
 - `origin/<branch>` holds the checked-out code: its files are `HEAD`'s, or `HEAD`'s without `.github/`, as the PR
   workflow publishes them. Otherwise the build wouldn't contain the code the tests then check. Fetch or push the branch
@@ -317,7 +317,8 @@ with `"finished": false`:
 ```
 
 [`test`](#running-tests-test) waits for those builds to succeed before it runs any test. The PR workflow uses this to
-hold `pr-testing` only while the builds clone it, and installs the dependencies while they build.
+hold the lock on `apify-test-tools/pr-testing` only while the builds clone it, and installs the dependencies while they
+build.
 
 ## Build from local source (`build-from-local`)
 
@@ -340,10 +341,10 @@ APIFY_TOKEN_JOHN_DOE=<token> npx @apify/test-tools build-from-local --actors joh
 
 ## Setting up the test version (`setup-test-version`)
 
-Points each Actor's test version (`0.99`) at a fixed branch (`pr-testing`) for good, so CI can build it with a token
-that only has the BUILD permission (see [Building from `pr-testing`](workflows.md#building-from-pr-testing-opt-in)).
-Run it once per repository, with tokens that can change the Actors, and again when you add an Actor or move one to
-another folder. Running it again changes nothing that's already set up.
+Points each Actor's test version (`0.99`) at a fixed branch (`apify-test-tools/pr-testing`) for good, so CI can build
+it with a token that only has the BUILD permission (see
+[Building from the fixed branch](workflows.md#building-from-the-fixed-branch-opt-in)). Run it once per repository, with
+tokens that can change the Actors, and again when you add an Actor or move one to another folder. Running it again changes nothing that's already set up.
 
 ```bash
 APIFY_TOKEN_JOHN_DOE=<token> npx @apify/test-tools setup-test-version --dry-run
@@ -352,21 +353,21 @@ APIFY_TOKEN_JOHN_DOE=<token> npx @apify/test-tools setup-test-version
 
 For each Actor, it:
 
-- creates the version, or updates it, to build from `<origin>#pr-testing[:folder]`, after the same
-  [Repository check](#repository-check) as `build`;
+- creates the version, or updates it, to build from `<origin>#apify-test-tools/pr-testing[:folder]`, after the
+  same [Repository check](#repository-check) as `build`;
 - gives it the build tag `pr-testing`. It refuses to set up the default version itself;
 - copies the default version's plain env vars it doesn't have. It never changes or removes the env vars it has. The API
   doesn't return secret values, so it lists the secret env vars to add in Apify Console, and the env vars only the test
   version has.
 
-| Flag               | Default             | Meaning                                                             |
-| ------------------ | ------------------- | ------------------------------------------------------------------- |
-| `--version-number` | `0.99`              | The test version to set up                                          |
-| `--source-branch`  | `pr-testing`        | The branch it builds from                                           |
-| `--actors`         | all                 | Only set up these Actors                                            |
-| `--ignore`         | none                | Never set up these Actors                                           |
-| `--repo-url`       | the `origin` remote | Repository to build from, see [Repository check](#repository-check) |
-| `--dry-run`        | `false`             | See [Dry runs](#dry-runs---dry-run)                                 |
+| Flag               | Default                       | Meaning                                                             |
+| ------------------ | ----------------------------- | ------------------------------------------------------------------- |
+| `--version-number` | `0.99`                        | The test version to set up                                          |
+| `--source-branch`  | `apify-test-tools/pr-testing` | The branch it builds from                                           |
+| `--actors`         | all                           | Only set up these Actors                                            |
+| `--ignore`         | none                          | Never set up these Actors                                           |
+| `--repo-url`       | the `origin` remote           | Repository to build from, see [Repository check](#repository-check) |
+| `--dry-run`        | `false`                       | See [Dry runs](#dry-runs---dry-run)                                 |
 
 It prints what it did for each Actor:
 
@@ -375,7 +376,7 @@ It prints what it did for each Actor:
     {
         "actorFullName": "john.doe/my-actor",
         "versionNumber": "0.99",
-        "gitRepoUrl": "git@github.com:john-doe/actors#pr-testing:actors/my-actor",
+        "gitRepoUrl": "git@github.com:john-doe/actors#apify-test-tools/pr-testing:actors/my-actor",
         "buildTag": "pr-testing",
         "version": "updated",
         "copiedEnvVars": ["MAX_ITEMS"],

@@ -2,7 +2,7 @@
 
 The branch is `apify-test-tools/pr-testing`, "pr-testing" for short below. The `apify-test-tools/` prefix says a tool owns it, keeps it apart from the repo's own branches, and lets one ruleset exclusion, `apify-test-tools/**`, cover it.
 
-Status: implemented as an opt-in on `workflows-v1`, see [Opt-in](#opt-in). Default from `workflows-v2`. User docs: [Building from the fixed branch](../workflows.md#building-from-the-fixed-branch-opt-in). `setup-test-version` (section 4) comes in a stacked PR; until then, `0.99` is set up in Apify Console, or pointed at `apify-test-tools/pr-testing` by the first opted-in build that still has a write token.
+Status: implemented as an opt-in on `workflows-v1`, see [Opt-in](#opt-in). Default from `workflows-v2`. User docs: [Building from the fixed branch](../workflows.md#building-from-the-fixed-branch-opt-in) and [`setup-test-version`](../cli.md#setting-up-the-test-version-setup-test-version).
 
 ## Problem
 
@@ -100,9 +100,11 @@ setup: checkout (persist-credentials: false), Node.js, bundled CLI
 restore stored builds
 find affected Actors
 publish to pr-testing (acquire lock + push)    <- the only step with GITHUB_TOKEN; skipped when nothing needs building
-Build (holds the pr-testing lock)              <- Apify BUILD token; the lock is released when this step ends
-install dependencies (npm ci / pnpm install)   <- the first time any dependency code runs
-test                                           <- tests run on build IDs, so they don't need the lock
+Build (holds the pr-testing lock)              <- Apify BUILD token; ends once every build has cloned pr-testing and
+                                                  started its Docker build, which releases the lock
+                                                  (build --wait-until docker-build)
+install dependencies (npm ci / pnpm install)   <- the first time any dependency code runs; the builds go on meanwhile
+test                                           <- waits for the builds with the test tokens, then tests on build IDs
 store last validated commit
 ```
 
@@ -157,7 +159,9 @@ held = any job that is not completed and has that step with status != completed
 - no stale-lock timeout, and
 - no write token needed after `npm ci`.
 
-The lock is held from the push through dependency install, affected-Actor detection and the Apify builds. That's a few minutes. Tests don't hold it.
+The lock is held from the push until every Apify build has cloned `apify-test-tools/pr-testing` and started its Docker build: `build --wait-until docker-build` returns then, which ends the step. Waiting past the clone until the Docker build adds a second or so, and lets the platform's `actor.json` and schema checks still fail the Build step. Each build's log names the commit it cloned (`Cloned commit ID: <sha>`), and `build` fails if it isn't the commit the run pushed. The rest of the build, the dependency install and the tests don't hold it.
+
+Rejected ways to release it sooner: reading the holder's job log for a "cloned" line from another run (the API answers 404 until the job ends, checked in a spike), and having the CLI push a release marker (it would need the GitHub token in the build step).
 
 The wait is logged as "waiting for apify-test-tools/pr-testing, held by <run URL>", so a slow check explains itself.
 

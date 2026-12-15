@@ -215,6 +215,15 @@ The package exports only its root. Deep imports such as `@apify/test-tools/dist/
 import { describe, testActor, testServerInterfaceActor, RunTestResult } from '@apify/test-tools';
 ```
 
+Types such as `Interval` come from the root as well, since 1.0.2:
+
+```ts
+// Before
+import type { Interval } from 'apify-test-tools/dist/lib/types.js';
+// After
+import type { Interval } from '@apify/test-tools';
+```
+
 The `it` alias of `testActor` is gone. Use `testActor`.
 
 ### Server interface tests

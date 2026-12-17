@@ -8,7 +8,7 @@ pre-commit:
                   - name: bundle
                     run: npm run -s bundle
                   - name: test
-                    run: npm test -- --changed --passWithNoTests
+                    run: npm test
                   - name: stage-bundles
                     run: git add .github/cli/apify-test-tools.mjs '.github/scripts/*.mjs'
         - name: format

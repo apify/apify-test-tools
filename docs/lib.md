@@ -6,6 +6,20 @@ import { describe, testActor, testServerInterfaceActor, RunTestResult, ExpectSta
 
 Requires `vitest` 5 or later as a peer dependency.
 
+The types of these options are exported too, for helpers of your own:
+
+```ts
+import type {
+    ActorTestOptions,
+    CrawlerStatistics,
+    Dataset,
+    Interval,
+    RunOptions,
+    RunStatus,
+    ToFinishWithOptions,
+} from '@apify/test-tools';
+```
+
 ## Environment variables
 
 The library reads `ACTOR_BUILDS` when a test file loads: a JSON array of the Actors to test. A test runs only when its
@@ -225,7 +239,7 @@ testActor('john.doe/my-actor', 'check dataset items', async ({ expect, run }) =>
 
 Checks the common run properties in one call and reports every failed check at once. Only `datasetItemCount` is
 required. `datasetItemCount`, `duration`, `failedRequests`, `requestsRetries`, and each `chargedEventCounts` value take
-an exact number or a range: `{ min }`, `{ max }`, or `{ min, max }`.
+an exact number or a range: `{ min }`, `{ max }`, or `{ min, max }`, the `Interval` type.
 
 | Option                     | Default                                   | Checks                                                                                                                                                                 |
 | -------------------------- | ----------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------- |

@@ -2,6 +2,15 @@
 
 All notable changes to this project will be documented in this file.
 
+<!-- git-cliff-unreleased-start -->
+## 1.0.2 - **not yet released**
+
+### 🚀 Features
+
+- Ad-hoc Actors built from repository files in `testActor` ([#31](https://github.com/apify/apify-test-tools/pull/31)) ([7ecb237](https://github.com/apify/apify-test-tools/commit/7ecb23790920964655dfede3f58358c18a703a51)) by [@metalwarrior665](https://github.com/metalwarrior665), closes [#38](https://github.com/apify/apify-test-tools/issues/38)
+
+
+<!-- git-cliff-unreleased-end -->
 ## [1.0.1](https://github.com/apify/apify-test-tools/releases/tag/v1.0.1) (2026-12-11)
 
 ### 🚀 Features

@@ -1,6 +1,6 @@
 {
     "name": "@apify/test-tools",
-    "version": "1.0.1",
+    "version": "1.0.2",
     "type": "module",
     "description": "Tools & lib to test Actors on the Apify platform",
     "publishConfig": {

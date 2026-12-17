@@ -25,7 +25,26 @@ const once = <T>(fn: () => Promise<T>): (() => Promise<T>) => {
     };
 };
 
-const sumStatistics = (records: { key: string; record: CrawlerStatisticsRecord }[]): CrawlerStatistics => {
+type RunInfo = { stats: { durationMillis: number }; chargedEventCounts?: Record<string, number> };
+
+/** What `toFinishWith` and the other matchers need from a finished run, wherever it ran. */
+export interface RunOutcome {
+    readonly status: string;
+    getRunInfo(): Promise<RunInfo>;
+    /** `getRunInfo` without reusing an earlier answer, for what the platform fills in after the run finished. */
+    fetchRunInfo(): Promise<RunInfo>;
+    getDataset<T>(): Promise<Dataset<T>>;
+    /** See `RunTestResult.getStatistics`. */
+    getStatistics(keys?: string | string[]): Promise<CrawlerStatistics | undefined>;
+    getLog(): Promise<string>;
+    /**
+     * A record of the run's default key-value store, or `undefined` when there is none. Decoded like apify-client
+     * does: JSON parsed, text and XML as a string, anything else a `Buffer`.
+     */
+    getRecord<T = unknown>(key: string): Promise<{ value: T; contentType: string } | undefined>;
+}
+
+export const sumStatistics = (records: { key: string; record: CrawlerStatisticsRecord }[]): CrawlerStatistics => {
     const sum = (field: keyof CrawlerStatisticsRecord) =>
         records.reduce((total, { record }) => total + ((record[field] as number | undefined) ?? 0), 0);
     // Request counts by their number of retries, added up per number of retries
@@ -48,7 +67,7 @@ const sumStatistics = (records: { key: string; record: CrawlerStatisticsRecord }
     };
 };
 
-export class RunTestResult {
+export class RunTestResult implements RunOutcome {
     constructor(
         private readonly apifyClient: ApifyClient,
         private readonly run: ActorRun,
@@ -122,6 +141,11 @@ export class RunTestResult {
 
     getKeyValueStoreClient = (): KeyValueStoreClient => {
         return this.apifyClient.keyValueStore(this.run.defaultKeyValueStoreId);
+    };
+
+    getRecord = async <T = unknown>(key: string): Promise<{ value: T; contentType: string } | undefined> => {
+        const record = await this.getKeyValueStoreClient().getRecord(key);
+        return record && { value: record.value as T, contentType: record.contentType ?? 'application/octet-stream' };
     };
 
     private readonly inputRecord = once(async () => (await this.getKeyValueStoreClient().getRecord('INPUT'))?.value);

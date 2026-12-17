@@ -1,6 +1,6 @@
 import { STATISTICS_KEY_PREFIXES, TO_FINISH_WITH_OPTIONS } from './consts.js';
 import { MissingStatisticsError } from './missing-statistics-error.js';
-import type { RunTestResult } from './run-test-result.js';
+import type { RunOutcome } from './run-test-result.js';
 import type { CrawlerStatistics, Interval, ToFinishWithOptions, ToFinishWithOptionsWithDefaults } from './types.js';
 import { sleep } from './utils.js';
 
@@ -82,7 +82,7 @@ const forbiddenLogsCheck = (log: string, forbiddenLogs: (string | RegExp)[]): Ch
     };
 };
 
-const statisticsChecks = async (run: RunTestResult, options: ToFinishWithOptionsWithDefaults): Promise<Check[]> => {
+const statisticsChecks = async (run: RunOutcome, options: ToFinishWithOptionsWithDefaults): Promise<Check[]> => {
     const { failedRequests, requestsRetries, maxRetriesPerRequest } = options;
     const wanted = [
         ['failedRequests', failedRequests],
@@ -131,7 +131,7 @@ const statisticsChecks = async (run: RunTestResult, options: ToFinishWithOptions
  * grow, so one already past its maximum ends the wait, and so does an unlisted one when strict. Once the platform's
  * storages become immediately consistent, the first fetch settles this and the loop never runs, so it can stay.
  */
-const getRunInfo = async (run: RunTestResult, expected: Record<string, Interval> | undefined, strict: boolean) => {
+const getRunInfo = async (run: RunOutcome, expected: Record<string, Interval> | undefined, strict: boolean) => {
     let runInfo = await run.getRunInfo();
     if (!expected) return runInfo;
     const settled = () =>
@@ -152,7 +152,7 @@ const getRunInfo = async (run: RunTestResult, expected: Record<string, Interval>
  * Evaluates every `toFinishWith` expectation against the run, so a failing assertion reports all of them at once.
  */
 export const checkRun = async <PpeEvent extends string>(
-    run: RunTestResult,
+    run: RunOutcome,
     userOptions: ToFinishWithOptions<PpeEvent>,
 ): Promise<Check[]> => {
     const options = { ...TO_FINISH_WITH_OPTIONS, ...userOptions };

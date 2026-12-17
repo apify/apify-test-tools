@@ -11,3 +11,5 @@ export type {
     RunStatus,
     ToFinishWithOptions,
 } from './lib/types.js';
+export { buildActor, defineActor, type DefinedActor, type DefineActorOptions } from './lib/ad-hoc-actor.js';
+export { pollUntil } from './lib/utils.js';

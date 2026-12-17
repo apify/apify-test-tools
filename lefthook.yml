@@ -1,0 +1,20 @@
+pre-commit:
+    parallel: true
+    jobs:
+        # Tests exercise the bundles; stage them only after the tests pass.
+        - group:
+              piped: true
+              jobs:
+                  - name: bundle
+                    run: npm run -s bundle
+                  - name: test
+                    run: npm test -- --changed --passWithNoTests
+                  - name: stage-bundles
+                    run: git add .github/cli/apify-test-tools.mjs '.github/scripts/*.mjs'
+        - name: format
+          run: npm run format:check
+        - name: types
+          run: npm run type-check
+        - name: lint
+          glob: '*.{js,ts}'
+          run: npm run lint -- {staged_files}

@@ -3,7 +3,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 
-import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
+import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 
 import type * as PublishPrTesting from '../../../workflow-scripts-src/publish-pr-testing.js';
 
@@ -148,6 +148,29 @@ describe('publishWithLock', () => {
         expect(ops.createCommit).toHaveBeenCalledWith('tip-sha', 'message');
     });
 
+    it("polls only the holder's jobs while it waits, and says so once a minute", async () => {
+        const held = () => [jobWithLockStep('in_progress', 'in_progress')];
+        const ops = makeOps({
+            tipMessage: heldBy,
+            // 150 polls 1 s apart, then free
+            jobsSequence: [...Array.from({ length: 150 }, held), [jobWithLockStep('in_progress', 'completed')]],
+        });
+        await publishWithLock({
+            ops,
+            ownRun: OWN_RUN,
+            message: 'message',
+            runUrl: ({ runId }) => `https://example.com/runs/${runId}`,
+            pollIntervalMs: 1000,
+            timeoutMs: 60 * 60_000,
+        });
+        expect(ops.listJobs).toHaveBeenCalledTimes(151);
+        expect(ops.fetchTip).toHaveBeenCalledTimes(1);
+        // At 0 s, 60 s and 120 s
+        expect(ops.log).toHaveBeenCalledTimes(4);
+        expect(ops.log).toHaveBeenLastCalledWith('Pushed new-sha to apify-test-tools/pr-testing');
+        expect(ops.push).toHaveBeenCalledWith('new-sha', 'tip-sha');
+    });
+
     it("takes the lock when the holder's run no longer exists", async () => {
         const ops = makeOps({ tipMessage: heldBy, jobsSequence: [undefined] });
         await publish(ops);
@@ -172,6 +195,36 @@ describe('publishWithLock', () => {
         const ops = makeOps({ tipMessage: heldBy, jobsSequence: Array.from({ length: 10 }, held) });
         await expect(publish(ops, 30_000)).rejects.toThrow('still held by https://example.com/runs/100');
         expect(ops.push).not.toHaveBeenCalled();
+    });
+});
+
+describe('createOperations listJobs', () => {
+    afterEach(() => {
+        vi.unstubAllGlobals();
+    });
+
+    it('asks again with the ETag, and reuses the last answer on 304 Not Modified', async () => {
+        const jobs: Job[] = [jobWithLockStep('in_progress', 'in_progress')];
+        const fetchMock = vi
+            .fn()
+            .mockResolvedValueOnce(
+                new Response(JSON.stringify({ jobs, total_count: 1 }), { status: 200, headers: { ETag: 'W/"abc"' } }),
+            )
+            .mockResolvedValueOnce(new Response(null, { status: 304 }));
+        vi.stubGlobal('fetch', fetchMock);
+        const ops = createOperations({ apiUrl: 'https://api.example.com', repository: 'org/repo', token: 'token' });
+
+        await expect(ops.listJobs(OTHER_RUN)).resolves.toStrictEqual(jobs);
+        await expect(ops.listJobs(OTHER_RUN)).resolves.toStrictEqual(jobs);
+
+        const [firstUrl, firstInit] = fetchMock.mock.calls[0] as [string, RequestInit];
+        const [secondUrl, secondInit] = fetchMock.mock.calls[1] as [string, RequestInit];
+        expect(firstUrl).toBe(
+            'https://api.example.com/repos/org/repo/actions/runs/100/attempts/2/jobs?per_page=100&page=1',
+        );
+        expect(secondUrl).toBe(firstUrl);
+        expect(firstInit.headers).not.toHaveProperty('If-None-Match');
+        expect(secondInit.headers).toHaveProperty('If-None-Match', 'W/"abc"');
     });
 });
 

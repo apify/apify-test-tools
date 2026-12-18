@@ -8,6 +8,8 @@ export type ActorBuild = {
     buildNumber?: string;
     /** The env var holding the token the Actor's tests run with */
     testTokenEnvVar?: string;
+    /** The build was still running when `test` started, so the Actor's tests wait for it, see waitForBuild */
+    finished?: false;
 };
 
 export type RunOptions<T> = {

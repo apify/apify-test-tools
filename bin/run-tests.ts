@@ -7,9 +7,16 @@ import { createInterface } from 'node:readline';
 
 import { ApifyClient } from 'apify-client';
 
+import { BUILD_STATUS_DIR_ENV_VAR } from '../lib/wait-for-build.js';
 import { withTestTokens } from './actor-ids.js';
-import { waitForBuildToSucceed } from './build-progress.js';
-import { assertSupportedLib, findPackageDir, readPackageJson } from './lib-compat.js';
+import { BuildDidNotSucceedError, waitForBuildToSucceed } from './build-progress.js';
+import {
+    assertSupportedLib,
+    findPackageDir,
+    installedLibsHaveFeature,
+    LIB_WAITS_FOR_BUILDS_FEATURE,
+    readPackageJson,
+} from './lib-compat.js';
 import { logger } from './logger.js';
 import type { TestTarget } from './stdin-input.js';
 import { resolveTestFilesGlob } from './test-files-glob.js';
@@ -58,30 +65,84 @@ const resolveVitestFilters = async (testFilesGlob: string, cwd: string): Promise
     return paths.map((filePath) => path.join(root, filePath));
 };
 
+type TargetWithToken = ReturnType<typeof withTestTokens>[number];
+
+const isUnfinished = ({ finished, buildId }: TargetWithToken) => finished === false && buildId !== undefined;
+
+/** Waits for one build `build --wait-until docker-build` printed unfinished, with the token its tests run with. */
+const waitForTargetBuild = async (
+    { actorFullName, buildId, buildNumber, testTokenEnvVar }: TargetWithToken,
+    env: NodeJS.ProcessEnv,
+): Promise<void> => {
+    const token = testTokenEnvVar && env[testTokenEnvVar];
+    if (!token) {
+        throw new BuildDidNotSucceedError(
+            `[${actorFullName}]: Can't wait for build ${buildNumber} to finish: the Actor has no test token set.`,
+            'NOT-FOUND',
+        );
+    }
+    await waitForBuildToSucceed(new ApifyClient({ token }).build(buildId!), {
+        actorFullName,
+        buildId: buildId!,
+        buildNumber: buildNumber ?? buildId!,
+    });
+};
+
 /**
  * Waits for the builds `build --wait-until docker-build` printed before they finished, each with the token its tests run
- * with, the only one this step has. Throws when one doesn't succeed.
+ * with, the only one this step has. Throws when one doesn't succeed. For a lib that can't wait itself.
  */
 export const waitForUnfinishedBuilds = async (
-    targets: ReturnType<typeof withTestTokens>,
+    targets: TargetWithToken[],
     env: NodeJS.ProcessEnv = process.env,
 ): Promise<void> => {
-    const unfinished = targets.filter(({ finished, buildId }) => finished === false && buildId);
-    await Promise.all(
-        unfinished.map(async ({ actorFullName, buildId, buildNumber, testTokenEnvVar }) => {
-            const token = testTokenEnvVar && env[testTokenEnvVar];
-            if (!token) {
-                throw new Error(
-                    `[${actorFullName}]: Can't wait for build ${buildNumber} to finish: the Actor has no test token set.`,
-                );
+    await Promise.all(targets.filter(isUnfinished).map(async (target) => waitForTargetBuild(target, env)));
+};
+
+/**
+ * Written whole and then renamed, so the lib never reads half a file. A failed write is only logged: the tests then
+ * time out waiting, and `test` still reports the build.
+ */
+const writeBuildStatus = async (statusDir: string, buildId: string, status: { status: string; message?: string }) => {
+    const filePath = path.join(statusDir, `${buildId}.json`);
+    try {
+        await fs.writeFile(`${filePath}.tmp`, JSON.stringify(status));
+        await fs.rename(`${filePath}.tmp`, filePath);
+    } catch (error) {
+        logger.error(`Could not write the result of build ${buildId} for the tests: ${(error as Error).message}`);
+    }
+};
+
+/**
+ * Watches the unfinished builds while the tests run, for a lib that waits itself. Each build's result goes to
+ * `<statusDir>/<buildId>.json`, which the tests waiting for it read, so only `test` asks the platform, and a failed
+ * build's log is printed once, here. Resolves with an error message for each build that didn't succeed, never rejects.
+ */
+export const watchUnfinishedBuilds = async (
+    targets: TargetWithToken[],
+    statusDir: string,
+    env: NodeJS.ProcessEnv = process.env,
+): Promise<string[]> => {
+    const results = await Promise.all(
+        targets.filter(isUnfinished).map(async (target) => {
+            try {
+                await waitForTargetBuild(target, env);
+                await writeBuildStatus(statusDir, target.buildId!, { status: 'SUCCEEDED' });
+                return undefined;
+            } catch (error) {
+                const { message } = error as Error;
+                const status = error instanceof BuildDidNotSucceedError ? error.status : 'NOT-FOUND';
+                await writeBuildStatus(statusDir, target.buildId!, {
+                    status,
+                    // A build that ran has its log in the output of `test`, the other reasons need saying
+                    message: status === 'NOT-FOUND' ? message : 'its build log is in the output of `test`',
+                });
+                logger.error(message);
+                return message;
             }
-            await waitForBuildToSucceed(new ApifyClient({ token }).build(buildId!), {
-                actorFullName,
-                buildId: buildId!,
-                buildNumber: buildNumber ?? buildId!,
-            });
         }),
     );
+    return results.filter((message) => message !== undefined);
 };
 
 interface RunTestsOptions {
@@ -113,16 +174,69 @@ export const runTests = async ({
     const vitestFilters = await resolveVitestFilters(testFilesGlob, cwd);
     // Each Actor's tests run with the token the config names for it
     const targetsWithTokens = withTestTokens(targets, { testTokenEnvVars: await readTestTokenEnvVars() });
-    try {
-        await waitForUnfinishedBuilds(targetsWithTokens);
-    } catch (error) {
-        const report = failedRunReport((error as Error).message);
-        logTestReport(report);
-        return report;
+    // Builds `build --wait-until docker-build` printed unfinished: a lib that can wait starts each Actor's tests once
+    // its build succeeded, while `test` watches the builds. Otherwise, `test` waits for all of them first.
+    const hasUnfinishedBuilds = targetsWithTokens.some(isUnfinished);
+    const libWaits = hasUnfinishedBuilds && (await installedLibsHaveFeature(cwd, LIB_WAITS_FOR_BUILDS_FEATURE));
+    if (hasUnfinishedBuilds && !libWaits) {
+        try {
+            await waitForUnfinishedBuilds(targetsWithTokens);
+        } catch (error) {
+            const report = failedRunReport((error as Error).message);
+            logTestReport(report);
+            return report;
+        }
     }
-    // Only `test` needs to know which builds were still running
-    const actorBuilds = targetsWithTokens.map(({ finished: _finished, ...target }) => target);
+    // A lib that can't wait must not see `finished`, those builds have finished by now
+    const actorBuilds = libWaits
+        ? targetsWithTokens
+        : targetsWithTokens.map(({ finished: _finished, ...target }) => target);
+    const buildStatusDir = libWaits ? await fs.mkdtemp(path.join(os.tmpdir(), 'apify-test-tools-builds-')) : null;
+    const buildWatch = buildStatusDir ? watchUnfinishedBuilds(targetsWithTokens, buildStatusDir) : null;
+    let report: TestReport;
+    let buildErrors: string[] = [];
+    try {
+        report = await runVitest({
+            vitestBin,
+            vitestFilters,
+            actorBuilds,
+            targets,
+            vitestOutputFile,
+            reporters,
+            cwd,
+            buildStatusDir,
+        });
+    } finally {
+        // Also when Vitest couldn't start: the folder goes only once nothing writes to it any more
+        if (buildWatch) buildErrors = await buildWatch;
+        if (buildStatusDir) await fs.rm(buildStatusDir, { recursive: true, force: true });
+    }
+    if (buildErrors.length === 0) return report;
+    // A build no test ran on still fails the run, since the workflow stores the builds as tested
+    return { ...report, success: false, errors: [...report.errors, ...buildErrors] };
+};
 
+type RunVitestOptions = {
+    vitestBin: string;
+    vitestFilters: string[];
+    actorBuilds: TargetWithToken[];
+    targets: TestTarget[];
+    vitestOutputFile?: string;
+    reporters: string[];
+    cwd: string;
+    buildStatusDir: string | null;
+};
+
+const runVitest = async ({
+    vitestBin,
+    vitestFilters,
+    actorBuilds,
+    targets,
+    vitestOutputFile,
+    reporters,
+    cwd,
+    buildStatusDir,
+}: RunVitestOptions): Promise<TestReport> => {
     const tempDir = vitestOutputFile ? null : await fs.mkdtemp(path.join(os.tmpdir(), 'apify-test-tools-'));
     const outputFile = path.resolve(cwd, vitestOutputFile ?? path.join(tempDir!, 'vitest-report.json'));
     // A report left over from an earlier run must not pass for this one's
@@ -135,6 +249,9 @@ export const runTests = async ({
     // The lib runs the tests of the Actors listed here, each on the build given, or on its default build without one,
     // with the token in the env var named with it
     env.ACTOR_BUILDS = JSON.stringify(actorBuilds);
+    // Where the lib reads the results of the builds its tests wait for, see watchUnfinishedBuilds
+    if (buildStatusDir) env[BUILD_STATUS_DIR_ENV_VAR] = buildStatusDir;
+    else delete env[BUILD_STATUS_DIR_ENV_VAR];
     const described = actorBuilds.map(
         ({ actorFullName, buildNumber, testTokenEnvVar }) =>
             `${actorFullName} (${buildNumber ?? 'default build'}, ${testTokenEnvVar ?? 'no own token'})`,

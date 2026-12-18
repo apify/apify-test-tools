@@ -14,6 +14,12 @@ inputs:
             The commit to check out, e.g. the one an earlier job of the run built. Defaults to the PR's branch, or
             the ref of the event that started the run.
         required: false
+    fetch-depth:
+        description: >-
+            How many commits of history to fetch, as in actions/checkout: 0 for all of it, which finding the affected
+            Actors needs. A job that only needs the checked-out commit passes 1.
+        required: false
+        default: '0'
 
 outputs:
     scripts-path:
@@ -39,7 +45,7 @@ runs:
         - name: Checkout Repository
           uses: actions/checkout@v5
           with:
-              fetch-depth: 0
+              fetch-depth: ${{ inputs.fetch-depth }}
               # We want to test our branch, not GitHub's fake merge commit (we must test that before merging anyway)
               # head_ref must be used for pull_request but for push and schedule events we have to use ref to get the branch name
               ref: ${{ inputs.ref || github.head_ref || github.ref }}

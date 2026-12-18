@@ -18,8 +18,8 @@ on:
                 type: boolean
                 default: true
                 required: false
-            # Opt-in: copy the PR code to the fixed apify-test-tools/pr-testing branch and build 0.99 from there, so the build tokens
-            # only need the BUILD permission. Needs `contents: write` and `actions: read` on the calling job. See
+            # Opt-in: copy the PR code to the fixed apify-test-tools/pr-testing branch and build 0.99 from there, so
+            # the build tokens only need the BUILD permission. Needs `contents: write` on the calling job. See
             # "Building from the fixed branch" in docs/workflows.md.
             use-pr-testing-branch:
                 type: boolean
@@ -44,21 +44,22 @@ concurrency:
     cancel-in-progress: true
 
 jobs:
-    # Finds what changed and builds it. Runs no code of the repo's dependencies, only the checkout, Node.js and this
-    # repo's bundled CLI and scripts, so whatever the job holds (the build tokens, and with use-pr-testing-branch a
-    # token that can push) never shares a VM with an install script or a test. Each job gets its own VM and its own
+    # Finds what changed and builds it, or with use-pr-testing-branch leaves the build to platformBuildFromBranch.
+    # Runs no code of the repo's dependencies, only the checkout, Node.js and this repo's bundled CLI and scripts, so
+    # the build tokens never share a VM with an install script or a test. Each job gets its own VM and its own
     # GITHUB_TOKEN; steps of one job don't keep secrets from each other, since any of them can read the runner's
     # memory. See "Secrets" in docs/workflows.md.
     platformBuild:
         if: ${{ !inputs.skip-platform-tests }}
         runs-on: ubuntu-latest
-        # No `permissions` here, unlike the other jobs: with use-pr-testing-branch this job pushes to pr-testing,
-        # which needs `contents: write` and `actions: read`. A job's permissions can't depend on an input, and asking
-        # for more than the caller grants fails the whole run at startup, so it takes what the caller grants. It runs
-        # no dependency code, only the publish step gets the token, and the checkout doesn't keep it.
+        permissions:
+            contents: read
         outputs:
+            # Empty when platformBuildFromBranch builds instead
             builds: ${{ steps.result.outputs.builds }}
             head: ${{ steps.result.outputs.head }}
+            actors: ${{ steps.result.outputs.actors }}
+            build-from-branch: ${{ steps.affected.outputs.build-from-branch }}
         steps:
             - name: Setup repository
               id: setup
@@ -88,6 +89,8 @@ jobs:
                   # Branch names are attacker-controlled on fork PRs, so they reach the script as
                   # environment variables rather than being interpolated into it.
                   BASE_REF: ${{ github.base_ref }}
+                  USE_PR_TESTING_BRANCH: ${{ inputs.use-pr-testing-branch }}
+                  IS_FORK: ${{ github.event.pull_request.head.repo.full_name != github.repository }}
               run: |
                   base_commit=$(cat base_commit.txt 2>/dev/null || echo "")
                   echo "Last validated (base) commit to be used for build & test: $base_commit"
@@ -96,19 +99,12 @@ jobs:
                   # Actors with only test changes get the build that runs their tests in testChangedActors: the
                   # default build, or the build an earlier run of this PR made and stored in pr-builds.json
                   apify-test-tools get-affected-actors "${args[@]}" --stored-builds pr-builds.json > affected.json
-                  echo "needs-build=$(jq '(.functionallyChangedActors + .testChangedActors) | length > 0' affected.json)" >> "$GITHUB_OUTPUT"
-
-            # With use-pr-testing-branch, copies the PR's code to pr-testing once no other run builds from it, see
-            # publish-pr-testing.mjs. The only step that gets the GitHub token. Skipped when there is nothing to
-            # build, so such a run never waits for the lock nor takes it.
-            # Fork PRs get a read-only token and no secrets, so they can't publish nor build, as before.
-            - name: Publish to the pr-testing branch
-              if: inputs.use-pr-testing-branch && github.event.pull_request.head.repo.full_name == github.repository && steps.affected.outputs.needs-build == 'true'
-              env:
-                  GITHUB_TOKEN: ${{ github.token }}
-                  PR_NUMBER: ${{ github.event.pull_request.number }}
-                  SCRIPTS_PATH: ${{ steps.setup.outputs.scripts-path }}
-              run: node "$SCRIPTS_PATH/publish-pr-testing.mjs"
+                  needs_build=$(jq '(.functionallyChangedActors + .testChangedActors) | length > 0' affected.json)
+                  # Fork PRs get a read-only token and no secrets, so they can't publish nor build either way; they
+                  # take the default path and fail at the build, as before
+                  build_from_branch=false
+                  [ "$USE_PR_TESTING_BRANCH" = true ] && [ "$needs_build" = true ] && [ "$IS_FORK" = false ] && build_from_branch=true
+                  echo "build-from-branch=$build_from_branch" >> "$GITHUB_OUTPUT"
 
             # Functional changes are built into the test version 0.99 that users never run. Actors with only test
             # changes reuse the build listed with them while it still exists, and are built otherwise. Cosmetic-only
@@ -116,52 +112,115 @@ jobs:
             # run-with-apify-tokens.mjs reads the build token names from apify-test-tools.config.json
             # and hands the build those secrets and nothing else, so the tokens stay in this one command instead of the whole job.
             # The library never sees secrets it doesn't need
-            # With use-pr-testing-branch, 0.99 builds from pr-testing as it is, and other PRs wait until this step
-            # ends to publish there (publish-pr-testing.mjs looks for this step by its name, in any job of the run)
-            - name: ${{ inputs.use-pr-testing-branch && 'Build (holds the pr-testing lock)' || 'Build' }}
+            - name: Build
+              if: steps.affected.outputs.build-from-branch != 'true'
               # bash rather than the default shell, for pipefail
               shell: bash
               env:
                   CONFIG_SECRETS: ${{ secrets.CONFIG_SECRETS }}
                   SCRIPTS_PATH: ${{ steps.setup.outputs.scripts-path }}
                   REQUIRE_ENV_VARS_IN_SYNC: ${{ inputs.require-env-vars-in-sync }}
-                  USE_PR_TESTING_BRANCH: ${{ inputs.use-pr-testing-branch }}
               run: |
-                  source_branch=()
-                  [ "$USE_PR_TESTING_BRANCH" = true ] && source_branch=(--source-branch apify-test-tools/pr-testing)
                   jq '{ actors: (.functionallyChangedActors + .testChangedActors) }' affected.json \
                     | node "$SCRIPTS_PATH/run-with-apify-tokens.mjs" --tokens build \
-                        apify-test-tools build --version-number 0.99 "${source_branch[@]}" \
+                        apify-test-tools build --version-number 0.99 \
                         --require-env-vars-in-sync="$REQUIRE_ENV_VARS_IN_SYNC" \
                     | tee builds.json
 
-            # What platformTest needs: the builds to test, and the commit they were built from, which it checks out
-            # rather than the branch, in case the PR got a push in between
+            # What the next jobs need: the builds to test (when this job built them), the Actors to build (when
+            # platformBuildFromBranch builds them), and the commit to build and test, which they check out rather
+            # than the branch, in case the PR got a push in between
+            - name: Pass the results on
+              id: result
+              shell: bash
+              run: |
+                  if [ -f builds.json ]; then
+                      delimiter="BUILDS_$(openssl rand -hex 16)"
+                      { echo "builds<<$delimiter"; cat builds.json; echo "$delimiter"; } >> "$GITHUB_OUTPUT"
+                  fi
+                  # One line: jq -c escapes any newline inside the values
+                  echo "actors=$(jq -c '{ actors: (.functionallyChangedActors + .testChangedActors) }' affected.json)" >> "$GITHUB_OUTPUT"
+                  echo "head=$(jq -r .head affected.json)" >> "$GITHUB_OUTPUT"
+
+    # With use-pr-testing-branch: copies the PR's code to the fixed branch and builds 0.99 from it. Only one run at a
+    # time may use the branch, from its push until its builds have cloned it, so this job is in one concurrency group
+    # for the whole repository, and `queue: max` makes GitHub queue the other runs' jobs (up to 100) in the order they
+    # started waiting, instead of cancelling all but the newest. The group is held while the job runs, so the job does
+    # only what needs the branch: platformBuild finds what to build before, and platformTest tests after.
+    platformBuildFromBranch:
+        needs: platformBuild
+        if: needs.platformBuild.outputs.build-from-branch == 'true'
+        runs-on: ubuntu-latest
+        concurrency:
+            group: apify-test-tools/pr-testing
+            queue: max
+        # No `permissions` here, unlike the other jobs: this job pushes to the branch, which needs `contents: write`.
+        # A job's permissions can't depend on an input, and asking for more than the caller grants fails the whole
+        # run at startup, so it takes what the caller grants. It runs no dependency code, only the publish step gets
+        # the token, and the checkout doesn't keep it.
+        outputs:
+            builds: ${{ steps.result.outputs.builds }}
+        steps:
+            - name: Setup repository
+              id: setup
+              uses: $/.github/actions/setup
+              with:
+                  config-secrets: ${{ secrets.CONFIG_SECRETS }}
+                  ref: ${{ needs.platformBuild.outputs.head }}
+                  # Only the commit to publish: nothing in this job reads the history
+                  fetch-depth: 1
+
+            # The only step that gets the GitHub token. See publish-pr-testing.mjs.
+            - name: Publish to the pr-testing branch
+              env:
+                  GITHUB_TOKEN: ${{ github.token }}
+                  PR_NUMBER: ${{ github.event.pull_request.number }}
+                  SCRIPTS_PATH: ${{ steps.setup.outputs.scripts-path }}
+              run: node "$SCRIPTS_PATH/publish-pr-testing.mjs"
+
+            # 0.99 builds from the branch as it is. The job, and with it the concurrency group, ends right after.
+            - name: Build
+              shell: bash
+              env:
+                  ACTORS: ${{ needs.platformBuild.outputs.actors }}
+                  CONFIG_SECRETS: ${{ secrets.CONFIG_SECRETS }}
+                  SCRIPTS_PATH: ${{ steps.setup.outputs.scripts-path }}
+                  REQUIRE_ENV_VARS_IN_SYNC: ${{ inputs.require-env-vars-in-sync }}
+              run: |
+                  printf '%s\n' "$ACTORS" \
+                    | node "$SCRIPTS_PATH/run-with-apify-tokens.mjs" --tokens build \
+                        apify-test-tools build --version-number 0.99 --source-branch apify-test-tools/pr-testing \
+                        --require-env-vars-in-sync="$REQUIRE_ENV_VARS_IN_SYNC" \
+                    | tee builds.json
+
             - name: Pass the builds to platformTest
               id: result
               shell: bash
               run: |
                   delimiter="BUILDS_$(openssl rand -hex 16)"
                   { echo "builds<<$delimiter"; cat builds.json; echo "$delimiter"; } >> "$GITHUB_OUTPUT"
-                  echo "head=$(jq -r .head affected.json)" >> "$GITHUB_OUTPUT"
 
     # Installs the repo's dependencies and runs its tests on the builds of platformBuild. Its token can only read:
     # install scripts and tests run here, so nothing in this job can push.
     platformTest:
-        needs: platformBuild
-        # Runs, and fails, also when platformBuild failed: a job skipped for a failed `needs` counts as passed for
+        needs: [platformBuild, platformBuildFromBranch]
+        # Runs, and fails, also when a build job failed: a job skipped for a failed `needs` counts as passed for
         # required checks, which usually name this job
         if: ${{ !cancelled() && !inputs.skip-platform-tests }}
         runs-on: ubuntu-latest
         permissions:
             contents: read
         steps:
+            # platformBuildFromBranch is skipped when platformBuild built, or had nothing to build
             - name: Check that the build succeeded
-              if: needs.platformBuild.result != 'success'
+              if: >-
+                  needs.platformBuild.result != 'success' ||
+                  (needs.platformBuildFromBranch.result != 'success' && needs.platformBuildFromBranch.result != 'skipped')
               env:
                   BUILD_RESULT: ${{ needs.platformBuild.result }}
+                  BRANCH_BUILD_RESULT: ${{ needs.platformBuildFromBranch.result }}
               run: |
-                  echo "::error::The platformBuild job ended with result \"$BUILD_RESULT\", so there are no builds to test."
+                  echo "::error::The build jobs ended with results \"$BUILD_RESULT\" (platformBuild) and \"$BRANCH_BUILD_RESULT\" (platformBuildFromBranch), so there are no builds to test."
                   exit 1
 
             - name: Setup repository
@@ -196,7 +255,7 @@ jobs:
               env:
                   CONFIG_SECRETS: ${{ secrets.CONFIG_SECRETS }}
                   SCRIPTS_PATH: ${{ steps.setup.outputs.scripts-path }}
-                  BUILDS: ${{ needs.platformBuild.outputs.builds }}
+                  BUILDS: ${{ needs.platformBuildFromBranch.outputs.builds || needs.platformBuild.outputs.builds }}
                   # Passed through the environment and quoted, so the shell doesn't expand the glob itself
                   # An empty input, e.g. from an expression that picks the glob, runs everything, like the default
                   TEST_FILES_GLOB: ${{ inputs.test-files-glob || 'test/platform/**' }}

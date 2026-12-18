@@ -44,17 +44,22 @@ concurrency:
     cancel-in-progress: true
 
 jobs:
-    platformTest:
+    # Finds what changed and builds it. Runs no code of the repo's dependencies, only the checkout, Node.js and this
+    # repo's bundled CLI and scripts, so whatever the job holds (the build tokens, and with use-pr-testing-branch a
+    # token that can push) never shares a VM with an install script or a test. Each job gets its own VM and its own
+    # GITHUB_TOKEN; steps of one job don't keep secrets from each other, since any of them can read the runner's
+    # memory. See "Secrets" in docs/workflows.md.
+    platformBuild:
         if: ${{ !inputs.skip-platform-tests }}
         runs-on: ubuntu-latest
         # No `permissions` here, unlike the other jobs: with use-pr-testing-branch this job pushes to pr-testing,
         # which needs `contents: write` and `actions: read`. A job's permissions can't depend on an input, and asking
-        # for more than the caller grants fails the whole run at startup, so it takes what the caller grants. Only
-        # the publish step gets the token, and the checkout doesn't keep it.
+        # for more than the caller grants fails the whole run at startup, so it takes what the caller grants. It runs
+        # no dependency code, only the publish step gets the token, and the checkout doesn't keep it.
+        outputs:
+            builds: ${{ steps.result.outputs.builds }}
+            head: ${{ steps.result.outputs.head }}
         steps:
-            # Installs no dependencies yet: finding the affected Actors and building them need only the bundled CLI,
-            # so they run before any install script, and the build tokens never share the job with dependency code
-            # that ran before them. See "Secrets" in docs/workflows.md.
             - name: Setup repository
               id: setup
               # `$/` loads the action from this repo at the commit this workflow was called at, so a caller
@@ -63,18 +68,16 @@ jobs:
               with:
                   config-secrets: ${{ secrets.CONFIG_SECRETS }}
 
-            # The builds this PR made and tested are kept with it, so a later push that only changes tests reuses them
+            # The builds this PR made and tested are kept with it, so a later push that only changes tests reuses
+            # them. Only read here: platformTest saves the cache once the tests pass.
             - name: Pick last validated commit and its builds from cache
-              id: base_commit
-              uses: actions/cache@v5
+              uses: actions/cache/restore@v5
               with:
                   # We have to call it base commit for the library but it makes more sense as "last validated commit"
-                  # Using run_id ensures the key is always unique so the cache always saves at end-of-job (no "cache hit, not saving" issue)
                   path: |
                       ./base_commit.txt
                       ./pr-builds.json
                   key: base_commit-${{ github.run_id }}
-                  # This is needed to force overriding the cache with new entry at the end
                   restore-keys: base_commit-
 
             # Needs no tokens, it only reads git and apify-test-tools.config.json. The setup action checks out
@@ -96,8 +99,8 @@ jobs:
                   echo "needs-build=$(jq '(.functionallyChangedActors + .testChangedActors) | length > 0' affected.json)" >> "$GITHUB_OUTPUT"
 
             # With use-pr-testing-branch, copies the PR's code to pr-testing once no other run builds from it, see
-            # publish-pr-testing.mjs. The only step that gets the GitHub token, and it runs before any dependency is
-            # installed. Skipped when there is nothing to build, so such a run never waits for the lock nor takes it.
+            # publish-pr-testing.mjs. The only step that gets the GitHub token. Skipped when there is nothing to
+            # build, so such a run never waits for the lock nor takes it.
             # Fork PRs get a read-only token and no secrets, so they can't publish nor build, as before.
             - name: Publish to the pr-testing branch
               if: inputs.use-pr-testing-branch && github.event.pull_request.head.repo.full_name == github.repository && steps.affected.outputs.needs-build == 'true'
@@ -114,7 +117,7 @@ jobs:
             # and hands the build those secrets and nothing else, so the tokens stay in this one command instead of the whole job.
             # The library never sees secrets it doesn't need
             # With use-pr-testing-branch, 0.99 builds from pr-testing as it is, and other PRs wait until this step
-            # ends to publish there (publish-pr-testing.mjs looks for this step by its name)
+            # ends to publish there (publish-pr-testing.mjs looks for this step by its name, in any job of the run)
             - name: ${{ inputs.use-pr-testing-branch && 'Build (holds the pr-testing lock)' || 'Build' }}
               # bash rather than the default shell, for pipefail
               shell: bash
@@ -132,7 +135,55 @@ jobs:
                         --require-env-vars-in-sync="$REQUIRE_ENV_VARS_IN_SYNC" \
                     | tee builds.json
 
-            # Only the tests need the repo's dependencies, so they're installed after the build
+            # What platformTest needs: the builds to test, and the commit they were built from, which it checks out
+            # rather than the branch, in case the PR got a push in between
+            - name: Pass the builds to platformTest
+              id: result
+              shell: bash
+              run: |
+                  delimiter="BUILDS_$(openssl rand -hex 16)"
+                  { echo "builds<<$delimiter"; cat builds.json; echo "$delimiter"; } >> "$GITHUB_OUTPUT"
+                  echo "head=$(jq -r .head affected.json)" >> "$GITHUB_OUTPUT"
+
+    # Installs the repo's dependencies and runs its tests on the builds of platformBuild. Its token can only read:
+    # install scripts and tests run here, so nothing in this job can push.
+    platformTest:
+        needs: platformBuild
+        # Runs, and fails, also when platformBuild failed: a job skipped for a failed `needs` counts as passed for
+        # required checks, which usually name this job
+        if: ${{ !cancelled() && !inputs.skip-platform-tests }}
+        runs-on: ubuntu-latest
+        permissions:
+            contents: read
+        steps:
+            - name: Check that the build succeeded
+              if: needs.platformBuild.result != 'success'
+              env:
+                  BUILD_RESULT: ${{ needs.platformBuild.result }}
+              run: |
+                  echo "::error::The platformBuild job ended with result \"$BUILD_RESULT\", so there are no builds to test."
+                  exit 1
+
+            - name: Setup repository
+              id: setup
+              uses: $/.github/actions/setup
+              with:
+                  config-secrets: ${{ secrets.CONFIG_SECRETS }}
+                  ref: ${{ needs.platformBuild.outputs.head }}
+
+            # Saved again at the end of the job, once the tests passed. Using run_id ensures the key is always unique
+            # so the cache always saves at end-of-job (no "cache hit, not saving" issue)
+            - name: Pick last validated commit and its builds from cache
+              uses: actions/cache@v5
+              with:
+                  path: |
+                      ./base_commit.txt
+                      ./pr-builds.json
+                  key: base_commit-${{ github.run_id }}
+                  # This is needed to force overriding the cache with new entry at the end
+                  restore-keys: base_commit-
+
+            # Only the tests need the repo's dependencies, so only this job installs them
             - name: Install dependencies
               uses: $/.github/actions/install-dependencies
               with:
@@ -145,11 +196,13 @@ jobs:
               env:
                   CONFIG_SECRETS: ${{ secrets.CONFIG_SECRETS }}
                   SCRIPTS_PATH: ${{ steps.setup.outputs.scripts-path }}
+                  BUILDS: ${{ needs.platformBuild.outputs.builds }}
                   # Passed through the environment and quoted, so the shell doesn't expand the glob itself
                   # An empty input, e.g. from an expression that picks the glob, runs everything, like the default
                   TEST_FILES_GLOB: ${{ inputs.test-files-glob || 'test/platform/**' }}
               # The github-actions reporter annotates the PR with the failing tests
               run: |
+                  printf '%s\n' "$BUILDS" > builds.json
                   node "$SCRIPTS_PATH/run-with-apify-tokens.mjs" --tokens test \
                     apify-test-tools test --test-files-glob "$TEST_FILES_GLOB" --reporter github-actions \
                     < builds.json > test-report.json
@@ -157,10 +210,12 @@ jobs:
             # NOTE: This is an optimization that if we did functional changes and later only cosmetic changes (e.g. dev readme), we will compare changes files only for the last commit. This must run after tests because we want to cache the latest commit only if the tests are successful
             # The builds are stored with the commit, so the next run knows which builds have the validated code.
             - name: Store last validated commit and its builds to cache
+              env:
+                  HEAD_COMMIT: ${{ needs.platformBuild.outputs.head }}
               run: |
                   echo "Old last validated (base) commit: $(cat base_commit.txt 2>/dev/null || echo "")"
                   # The HEAD that was just built and tested
-                  jq -r .head affected.json > base_commit.txt
+                  echo "$HEAD_COMMIT" > base_commit.txt
                   echo "New last validated (base) commit: $(cat base_commit.txt)"
                   # The builds this run tested replace the stored builds of the same Actors, and the other stored
                   # builds stay: those Actors didn't change since. INDEX keys the builds by Actor, the later one wins.

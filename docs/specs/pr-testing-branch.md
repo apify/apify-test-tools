@@ -58,7 +58,7 @@ The input is a boolean, not a branch name. The branch is always `apify-test-tool
 
 ### Why the permissions live in the caller
 
-The reusable workflow can't declare `permissions: contents: write` on its `platformTest` job. A job-level `permissions` block is static, not conditional on an input, and GitHub fails the whole run at startup when a nested job asks for more than the caller granted. That would break every caller that doesn't opt in. So `platformTest` declares nothing and uses what the caller grants.
+The reusable workflow can't declare `permissions: contents: write` on the job that publishes, `platformBuild`. A job-level `permissions` block is static, not conditional on an input, and GitHub fails the whole run at startup when a nested job asks for more than the caller granted. That would break every caller that doesn't opt in. So `platformBuild` declares nothing and uses what the caller grants. It installs no dependencies and runs only the bundled CLI, so that token never shares a VM with dependency code. `platformTest`, which installs the dependencies and runs the tests, declares `contents: read`.
 
 When the switch is on and the grant is missing, the publish step fails with: "use-pr-testing-branch needs `contents: write` and `actions: read` on the calling job". A missing grant shows up as a 403 on the first API call or push.
 
@@ -96,14 +96,20 @@ The input defaults to `true`, or goes away, and the version-rewriting path in th
 With `use-pr-testing-branch: true`:
 
 ```
-setup: checkout (persist-credentials: false), Node.js, bundled CLI
-restore stored builds
-find affected Actors
-publish to pr-testing (acquire lock + push)    <- the only step with GITHUB_TOKEN; skipped when nothing needs building
-Build (holds the pr-testing lock)              <- Apify BUILD token; the lock is released when this step ends
-install dependencies (npm ci / pnpm install)   <- the first time any dependency code runs
-test                                           <- tests run on build IDs, so they don't need the lock
-store last validated commit
+platformBuild  (caller's grant; no dependency code)
+  setup: checkout (persist-credentials: false), Node.js, bundled CLI
+  restore stored builds (read only)
+  find affected Actors
+  publish to pr-testing (acquire lock + push)    <- the only step with GITHUB_TOKEN; skipped when nothing needs building
+  Build (holds the pr-testing lock)              <- Apify BUILD token; the lock is released when this step ends
+  outputs: the builds, the commit they were built from
+
+platformTest   (contents: read; needs platformBuild, runs and fails if it failed)
+  setup: checkout of that commit
+  restore stored builds
+  install dependencies (npm ci / pnpm install)   <- the first time any dependency code runs, on another VM
+  test                                           <- tests run on build IDs, so they don't need the lock
+  store last validated commit
 ```
 
 ## 1. GitHub token: passed explicitly, to one step
@@ -113,13 +119,13 @@ Yes, the token reaches only the step we pass it to:
 - `actions/checkout` runs with `persist-credentials: false`, so the token isn't written to `.git/config`.
 - `GITHUB_TOKEN` isn't in a step's environment unless we put it there. The publish step gets it with `env: GH_TOKEN: ${{ github.token }}`, and no other step does.
 
-**The publish step must run before anything from the PR's dependency tree.** Once `npm ci` has run, a postinstall script can take over every later step in the job, with no token in sight:
+**The publish step must not share a job with anything from the PR's dependency tree.** Steps of one job run on the same VM, as a user with passwordless `sudo`, and the runner process holds the job's secrets, `GITHUB_TOKEN` included: code with root can read them from its memory, as the 2025 tj-actions/changed-files attack did. Even without that, once `npm ci` has run, a postinstall script can take over every later step in the job, with no token in sight:
 
 - `$GITHUB_ENV` can set `LD_PRELOAD`, `NODE_OPTIONS` or `GIT_*` variables.
 - `$GITHUB_PATH` can put a fake `git` or `gh` first.
 - `.git/hooks/pre-push` runs on `git push`.
 
-That's why publishing comes before installing, and why the lock is released without a token (see 2). The publish step sits in the workflow between setup and the build, both of which come before installing dependencies, and gets the token in its `env`. The caller grants the permissions, see [Opt-in](#opt-in).
+That's why publishing and building run in `platformBuild`, a job that installs no dependencies, and why the lock is released without a token (see 2). The dependencies and the tests run in `platformTest`, on another VM with a read-only token. The publish step gets the token in its `env`. The caller grants the permissions, see [Opt-in](#opt-in).
 
 Fork PRs get no secrets and a read-only token. The publish step is skipped for them, and the build then fails on the missing Apify token, as it does today.
 

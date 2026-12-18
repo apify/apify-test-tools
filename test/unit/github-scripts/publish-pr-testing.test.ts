@@ -74,6 +74,26 @@ describe('isLockHeld', () => {
         expect(isLockHeld([{ status: 'completed', steps: [] }, { status: 'queued' }])).toBe(true);
     });
 
+    it('is free once the build job finished its lock step, while the test job is still queued', () => {
+        const buildJob = (status: string, stepStatus: string): Job => ({
+            status,
+            steps: [
+                { name: 'Set up job', status: 'completed' },
+                { name: LOCK_STEP_NAME, status: stepStatus },
+                {
+                    name: 'Pass the builds to platformTest',
+                    status: stepStatus === 'completed' ? 'completed' : 'queued',
+                },
+            ],
+        });
+        // platformTest waits for platformBuild, so it has no steps yet; unitTest runs alongside
+        const testJob: Job = { status: 'queued' };
+        const unitTest: Job = { status: 'in_progress', steps: [{ name: 'Lint', status: 'in_progress' }] };
+        expect(isLockHeld([buildJob('in_progress', 'in_progress'), testJob, unitTest])).toBe(true);
+        expect(isLockHeld([buildJob('in_progress', 'completed'), testJob, unitTest])).toBe(false);
+        expect(isLockHeld([buildJob('completed', 'completed'), testJob, unitTest])).toBe(false);
+    });
+
     it('is free when every job of the run finished without the lock step', () => {
         expect(isLockHeld([{ status: 'completed', steps: [{ name: 'Lint', status: 'completed' }] }])).toBe(false);
     });

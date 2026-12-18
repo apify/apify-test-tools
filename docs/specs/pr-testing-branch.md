@@ -150,7 +150,7 @@ held = any job that is not completed and has that step with status != completed
 **To acquire,** loop:
 
 1. `git fetch origin apify-test-tools/pr-testing`, then read `Run:` from the tip. A missing trailer means free, for example on the commit `setup-test-version` created.
-2. If the lock is held, wait 30 s and go back to 1. After 60 min, give up with an error that names the holder's run URL.
+2. If the lock is held, check the holder's jobs again every second until it's free, then go to 3. The tip can't move while the lock is held, so there's no need to fetch it again. After 60 min, give up with an error that names the holder's run URL.
 3. If it's free, push with `git push --force-with-lease=apify-test-tools/pr-testing:<tip seen in 1> origin <new>:apify-test-tools/pr-testing`. This is an atomic compare-and-swap: if another run pushed first, the push is rejected and the loop goes back to 1.
 
 **To release, do nothing.** The lock is free as soon as the holder's Build step finishes: succeeded, failed, skipped or cancelled. A killed runner or a cancelled run ends its job too. So there's:
@@ -163,9 +163,9 @@ The lock is held from the push until every Apify build has cloned `apify-test-to
 
 Rejected ways to release it sooner: reading the holder's job log for a "cloned" line from another run (the API answers 404 until the job ends, checked in a spike), and having the CLI push a release marker (it would need the GitHub token in the build step).
 
-The wait is logged as "waiting for apify-test-tools/pr-testing, held by <run URL>", so a slow check explains itself.
+The wait is logged once a minute as "waiting for apify-test-tools/pr-testing, held by <run URL>", so a slow check explains itself.
 
-`GITHUB_TOKEN` allows 1,000 API requests per hour per repo. One request every 30 s is 120 per hour for each waiting run.
+`GITHUB_TOKEN` allows 1,000 API requests per hour per repo, and a poll every second would be 3,600 per hour for each waiting run. So each poll is a conditional request: it sends the `ETag` of the last answer as `If-None-Match`, and while the holder's jobs haven't changed GitHub answers `304 Not Modified`, which [doesn't count against the rate limit](https://docs.github.com/en/rest/using-the-rest-api/best-practices-for-using-the-rest-api#use-conditional-requests). Only the few polls that see a job or step change count. A handoff then takes about a second, plus however late GitHub reports that the step has completed.
 
 ## 3. Workflow files: strip `.github` from `apify-test-tools/pr-testing`
 
@@ -274,6 +274,6 @@ Once a repo has opted in, every Apify token its CI uses can be a BUILD-only scop
 
 ## Open questions
 
-- Are a 60 min lock wait limit and a 30 s poll right?
+- Is a 60 min lock wait limit right?
 - What should the `--source-branch` flag be called?
 - Should the opt-in be announced per team, or should we migrate the repos ourselves, since every repo needs a person with a write token for `setup-test-version` anyway?

@@ -163,7 +163,7 @@ Before `queue: max`, a concurrency group could hold only one waiting job, so the
 Compared with the queue:
 
 - **Faster handoff:** about a second, since the waiting run already has its VM, plus however late GitHub reports the step as completed. The queue needs a new runner and a checkout per handoff, estimated at 10–20 s.
-- **More to own:** ~200 lines of lock code and tests, `actions: read` on every caller, and a 60 min wait limit of our own. The queue is a native feature, shows waiting runs in the PR's checks, and needs neither.
+- **More to own:** about 300 more lines of script and tests, `actions: read` on every caller, and a 60 min wait limit of our own. The queue is a native feature, shows waiting runs in the PR's checks, and needs neither.
 
 Runs that don't collide pay neither cost. Which wins depends on how often runs collide: the spike measures the handoff.
 

@@ -156,9 +156,16 @@ PR-Head: 3f2a9c1...
 Run: 1234567890/1
 ```
 
-### Rejected: a lock in the branch
+### The alternative: a lock in the branch
 
-Before `queue: max`, a concurrency group could hold only one waiting job, so the tip of the branch was the lock: its `Run:` trailer named the holder, and a run waited (polling the holder's jobs with `actions: read`, every 30 s, for up to 60 min) until the holder's Build step had completed, then pushed with the compare-and-swap above. It handed off without a new runner, since the waiting run already had its VM, but it was ~150 lines of code, needed `actions: read`, and polling every 30 s cost about 15 s per handoff on average anyway.
+Before `queue: max`, a concurrency group could hold only one waiting job, so the tip of the branch was the lock: its `Run:` trailer named the holder, and a waiting run polled the holder's jobs (`actions: read`) every second, for up to 60 min, until the holder's Build step had completed, then pushed with the compare-and-swap above. Each poll was a conditional request, so the 304s cost no rate limit.
+
+Compared with the queue:
+
+- **Faster handoff:** about a second, since the waiting run already has its VM, plus however late GitHub reports the step as completed. The queue needs a new runner and a checkout per handoff, estimated at 10–20 s.
+- **More to own:** ~200 lines of lock code and tests, `actions: read` on every caller, and a 60 min wait limit of our own. The queue is a native feature, shows waiting runs in the PR's checks, and needs neither.
+
+Runs that don't collide pay neither cost. Which wins depends on how often runs collide: the spike measures the handoff.
 
 ## 3. Workflow files: strip `.github` from `apify-test-tools/pr-testing`
 

@@ -27,7 +27,11 @@ import { GitCommandError, runGitCommand } from '../bin/utils.js';
 // The workflow step that holds the lock. The workflow names its build step this way, and only when it publishes.
 export const LOCK_STEP_NAME = 'Build (holds the pr-testing lock)';
 
-const POLL_INTERVAL_MS = 30_000;
+// A poll is a conditional request (see listJobs), which costs no rate limit while the holder's jobs don't change, so
+// polling every second hands the lock over within about a second
+const POLL_INTERVAL_MS = 1000;
+// How often a waiting run says it's still waiting
+const LOG_INTERVAL_MS = 60_000;
 const TIMEOUT_MS = 60 * 60_000;
 
 const BOT_IDENTITY = {
@@ -86,7 +90,10 @@ export interface PublishOperations {
     /** Fetches pr-testing and returns its tip, or undefined when the branch doesn't exist. */
     fetchTip(): Promise<string | undefined>;
     readMessage(commit: string): Promise<string>;
-    /** The jobs of a run attempt, or undefined when the run no longer exists. */
+    /**
+     * The jobs of a run attempt, or undefined when the run no longer exists. Asks with the ETag of the last answer
+     * for the same page, so an unchanged list costs no rate limit: GitHub answers 304 Not Modified, which doesn't count.
+     */
     listJobs(run: RunAttempt): Promise<Job[] | undefined>;
     /** Makes the commit to push: the PR code on top of parent, or a root commit without one. */
     createCommit(parent: string | undefined, message: string): Promise<string>;
@@ -104,6 +111,7 @@ export const publishWithLock = async ({
     message,
     runUrl,
     pollIntervalMs = POLL_INTERVAL_MS,
+    logIntervalMs = LOG_INTERVAL_MS,
     timeoutMs = TIMEOUT_MS,
 }: {
     ops: PublishOperations;
@@ -111,6 +119,7 @@ export const publishWithLock = async ({
     message: string;
     runUrl: (run: RunAttempt) => string;
     pollIntervalMs?: number;
+    logIntervalMs?: number;
     timeoutMs?: number;
 }): Promise<string> => {
     const deadline = ops.now() + timeoutMs;
@@ -118,19 +127,24 @@ export const publishWithLock = async ({
         const tip = await ops.fetchTip();
         const holder = tip === undefined ? undefined : parseRunTrailer(await ops.readMessage(tip));
         const isOwn = holder?.runId === ownRun.runId && holder.attempt === ownRun.attempt;
-        if (holder && !isOwn) {
+        // While the holder holds the lock, nobody else can push, so only its jobs need polling, not the tip. Once
+        // it's free, the push below is a compare-and-swap against the tip seen above: if another waiting run pushed
+        // first, the push fails and the loop finds the new holder.
+        let lastLogAt: number | undefined;
+        while (holder && !isOwn) {
             const jobs = await ops.listJobs(holder);
-            if (jobs && isLockHeld(jobs)) {
-                if (ops.now() >= deadline) {
-                    throw new Error(
-                        `Gave up after ${Math.round(timeoutMs / 60_000)} min waiting for ${PR_TESTING_BRANCH}, ` +
-                            `still held by ${runUrl(holder)}. Re-run this job once that run has built.`,
-                    );
-                }
-                ops.log(`Waiting for ${PR_TESTING_BRANCH}, held by ${runUrl(holder)}`);
-                await ops.sleep(pollIntervalMs);
-                continue;
+            if (!jobs || !isLockHeld(jobs)) break;
+            if (ops.now() >= deadline) {
+                throw new Error(
+                    `Gave up after ${Math.round(timeoutMs / 60_000)} min waiting for ${PR_TESTING_BRANCH}, ` +
+                        `still held by ${runUrl(holder)}. Re-run this job once that run has built.`,
+                );
             }
+            if (lastLogAt === undefined || ops.now() - lastLogAt >= logIntervalMs) {
+                ops.log(`Waiting for ${PR_TESTING_BRANCH}, held by ${runUrl(holder)}`);
+                lastLogAt = ops.now();
+            }
+            await ops.sleep(pollIntervalMs);
         }
         const commit = await ops.createCommit(tip, message);
         if ((await ops.push(commit, tip)) === 'pushed') {
@@ -166,6 +180,8 @@ export const createOperations = ({
     token?: string;
 }): PublishOperations => {
     const remoteRef = `refs/remotes/${remote}/${PR_TESTING_BRANCH}`;
+    // The last answer for each jobs page, by URL, for conditional requests
+    const jobPages = new Map<string, { etag: string; body: { jobs: Job[]; total_count: number } }>();
     const authEnv: Record<string, string> =
         authHeader && serverUrl
             ? {
@@ -195,21 +211,30 @@ export const createOperations = ({
             const jobs: Job[] = [];
             for (let page = 1; ; page++) {
                 const url = `${apiUrl}/repos/${repository}/actions/runs/${runId}/attempts/${attempt}/jobs?per_page=100&page=${page}`;
+                const cached = jobPages.get(url);
                 const response = await fetch(url, {
                     headers: {
                         Accept: 'application/vnd.github+json',
                         Authorization: `Bearer ${token}`,
                         'X-GitHub-Api-Version': '2022-11-28',
+                        ...(cached && { 'If-None-Match': cached.etag }),
                     },
                 });
-                if (response.status === 404) return undefined;
-                if (response.status === 401 || response.status === 403) {
-                    throw new Error(
-                        `Can't read the jobs of run ${runId} (HTTP ${response.status}): ${PERMISSION_HINT}`,
-                    );
+                let body: { jobs: Job[]; total_count: number };
+                if (response.status === 304 && cached) {
+                    ({ body } = cached);
+                } else {
+                    if (response.status === 404) return undefined;
+                    if (response.status === 401 || response.status === 403) {
+                        throw new Error(
+                            `Can't read the jobs of run ${runId} (HTTP ${response.status}): ${PERMISSION_HINT}`,
+                        );
+                    }
+                    if (!response.ok) throw new Error(`Can't read the jobs of run ${runId}: HTTP ${response.status}`);
+                    body = (await response.json()) as { jobs: Job[]; total_count: number };
+                    const etag = response.headers.get('etag');
+                    if (etag) jobPages.set(url, { etag, body });
                 }
-                if (!response.ok) throw new Error(`Can't read the jobs of run ${runId}: HTTP ${response.status}`);
-                const body = (await response.json()) as { jobs: Job[]; total_count: number };
                 jobs.push(...body.jobs);
                 if (body.jobs.length < 100 || jobs.length >= body.total_count) return jobs;
             }

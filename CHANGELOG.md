@@ -9,6 +9,11 @@ All notable changes to this project will be documented in this file.
 
 - Ad-hoc Actors built from repository files in `testActor` ([#31](https://github.com/apify/apify-test-tools/pull/31)) ([7ecb237](https://github.com/apify/apify-test-tools/commit/7ecb23790920964655dfede3f58358c18a703a51)) by [@metalwarrior665](https://github.com/metalwarrior665), closes [#38](https://github.com/apify/apify-test-tools/issues/38)
 - Tag workflow only accepts commits off of master, removed redundant workflow ([#56](https://github.com/apify/apify-test-tools/pull/56)) ([7f8b5c9](https://github.com/apify/apify-test-tools/commit/7f8b5c93627c34f426e31e8791a25303302e8ed7)) by [@JuanGalilea](https://github.com/JuanGalilea)
+- **workflows:** Build before installing dependencies, catch env hijacking, read-only tokens ([#50](https://github.com/apify/apify-test-tools/pull/50)) ([139706f](https://github.com/apify/apify-test-tools/commit/139706fbf7b657f77bc995686bf8cba28d4b3686)) by [@metalwarrior665](https://github.com/metalwarrior665)
+
+### 🐛 Bug Fixes
+
+- **lib:** Export the public API&#x27;s types from the package root ([#55](https://github.com/apify/apify-test-tools/pull/55)) ([ba49554](https://github.com/apify/apify-test-tools/commit/ba49554cd7f4a55d701feacde062a4c4e32acced)) by [@metalwarrior665](https://github.com/metalwarrior665)
 
 
 <!-- git-cliff-unreleased-end -->

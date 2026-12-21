@@ -145,7 +145,7 @@ Two PRs can't use `apify-test-tools/pr-testing` at once. If PR B pushes before P
 - **The group is held for the whole job,** so the job does only what needs the branch: a shallow checkout, the push, and the build. Finding the affected Actors happens before, in `platformBuild`, and the tests after, in `platformTest`. A run with nothing to build skips the job and never waits.
 - **The handoff costs a runner:** a pending job has no VM, so it gets one only when the group frees up, then checks out the commit. That's the main cost, estimated at 10–20 s per handoff, to be measured in the spike.
 
-The push is still a compare-and-swap, `git push --force-with-lease=apify-test-tools/pr-testing:<tip it fetched>`. Inside the queue nothing else pushes, so a rejected push means something outside it did: the run fails and says so, rather than overwriting code another build may be cloning.
+Moving the branch is still a compare-and-swap: a fast-forward-only update, `PATCH /repos/{owner}/{repo}/git/refs/heads/apify-test-tools/pr-testing` with `force: false`, onto a commit whose parent is the tip it fetched (or `POST .../git/refs`, which fails if the branch exists). Inside the queue nothing else moves it, so a rejected update means something outside it did: the run fails and says so, rather than overwriting code another build may be cloning.
 
 Each commit still names its PR and run, so `git log apify-test-tools/pr-testing` shows what every build of `0.99` contained:
 
@@ -165,7 +165,7 @@ Compared with the queue:
 - **Faster handoff:** about a second, since the waiting run already has its VM, plus however late GitHub reports the step as completed. The queue needs a new runner and a checkout per handoff, estimated at 10–20 s.
 - **More to own:** about 300 more lines of script and tests, `actions: read` on every caller, and a 60 min wait limit of our own. The queue is a native feature, shows waiting runs in the PR's checks, and needs neither.
 
-Runs that don't collide pay neither cost. Which wins depends on how often runs collide: the spike measures the handoff.
+Runs that don't collide never wait with either, but with the queue every run that builds also starts the separate job, an estimated 10–20 s more. Which wins depends on how often runs collide: the spike measures the handoff.
 
 ## 3. Workflow files: strip `.github` from `apify-test-tools/pr-testing`
 
@@ -179,17 +179,21 @@ Two passes wouldn't fix this. The check looks at what the push changes on `apify
 
 Any pair of PRs whose `.github/workflows` differ would hit this, so it would come and go at random.
 
-The fix: the commit pushed to `apify-test-tools/pr-testing` is the PR head's tree with `.github/` removed, and its parent is the previous `apify-test-tools/pr-testing` tip. The workflow files on `apify-test-tools/pr-testing` then never change, so the refusal can't happen. Actor builds don't read `.github/`.
+The fix: the commit published to `apify-test-tools/pr-testing` is the PR head's tree with `.github/` removed, and its parent is the previous `apify-test-tools/pr-testing` tip. The workflow files on `apify-test-tools/pr-testing` then never change, so the refusal can't happen. Actor builds don't read `.github/`.
+
+The commit is made through GitHub's Git database API, not pushed, because organizations can require signed commits on every branch: apify-store has a ruleset that does, with no bypass, and a commit made with `git` in CI has no signature. GitHub signs a commit made through the API with `GITHUB_TOKEN` when the request names no author, committer or signature, so the commit is the github-actions bot's and verified. The tree is computed locally, and only its top-level entries are sent: every subtree and file they point to is already on GitHub, as part of the checked-out commit.
 
 ```bash
 export GIT_INDEX_FILE="$RUNNER_TEMP/pr-testing.index"
 git read-tree HEAD
 git rm -r -q --cached --ignore-unmatch .github
 tree=$(git write-tree)
-commit=$(git commit-tree "$tree" -p "$prev_tip" -m "$message")   # message as in 2
+# POST /repos/{owner}/{repo}/git/trees   {"tree": <the entries of `git ls-tree $tree`>}   -> must return $tree
+# POST /repos/{owner}/{repo}/git/commits {"message": ..., "tree": $tree, "parents": [$prev_tip]}   # message as in 2
+# then the fast-forward-only ref update of section 2, and `git fetch origin <commit>` for `build --source-branch`
 ```
 
-Pushes made with `GITHUB_TOKEN` don't trigger `on: push` workflows, so `apify-test-tools/pr-testing` doesn't run anything by itself.
+Changes made with `GITHUB_TOKEN` don't trigger `on: push` workflows, so `apify-test-tools/pr-testing` doesn't run anything by itself.
 
 ## 4. One-off setup: `apify-test-tools setup-test-version`
 

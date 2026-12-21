@@ -129,8 +129,10 @@ To opt a repository in:
 1. In Apify Console, check that every Actor has a version `0.99`, with the default version's env vars and a build tag
    other than the default one (usually `latest`). Most have one from earlier PRs. Builds from
    `apify-test-tools/pr-testing` fail without it.
-2. If a branch ruleset covers every branch (for example, blocking force pushes), exclude `apify-test-tools/pr-testing`
-   from it, or `apify-test-tools/**`.
+2. If a branch ruleset covers every branch and requires pull requests or status checks, exclude
+   `apify-test-tools/pr-testing` from it, or `apify-test-tools/**`. Rules that require signed commits or block force
+   pushes need no change: the run makes the commit through GitHub's API, which signs it, and only moves the branch
+   forward.
 3. Turn the input on, and grant the permissions on the calling job. A reusable workflow can't ask for them itself
    without breaking every caller that doesn't opt in:
 

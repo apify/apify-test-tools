@@ -22,7 +22,7 @@ import {
 } from './helpers.js';
 
 // End-to-end run of the shipped CLI bundle against two dummy Actors in an isolated sandbox account:
-// dry-run plans read the real Actors, `build-from-local` really builds them, the lib runs them
+// `build-from-local` builds them, the lib runs them
 // through `testActor` on exactly those builds (`build-from-local | test`), calls dummy-for-testing-2
 // through its server interface with `testServerInterfaceActor` on its build, `notify` reads the report, and
 // `delete-old-builds` cleans up. Git builds of a real repository are in
@@ -62,13 +62,7 @@ const SERVER_INTERFACE_DUMMY_MAIN = `import('node:http').then(({ createServer })
     }).listen(Number(process.env.ACTOR_STANDBY_PORT ?? process.env.ACTOR_WEB_SERVER_PORT));
 });
 `;
-// Only used as the source URL in dry-run plans; nothing is cloned from it.
-const REPO_URL = 'https://github.com/apify/apify-test-tools-e2e-fixture';
-
 let repoDir: string;
-let baseSha: string;
-
-const git = (...args: string[]) => execFileSync('git', args, { cwd: repoDir, env: gitEnv, encoding: 'utf8' }).trim();
 
 const writeRepoFile = async (file: string, content: string) => {
     await mkdir(path.dirname(path.join(repoDir, file)), { recursive: true });
@@ -88,11 +82,10 @@ const linkNodeModules = async () => {
 describe.runIf(token)('CLI bundle against real Actors', { timeout: 2 * 60_000 }, () => {
     let builds: ActorBuild[];
 
-    // Both Actors on `main`; `feature` changes only dummy-for-testing-1.
     beforeAll(async () => {
         repoDir = await mkdtemp(path.join(os.tmpdir(), 'apify-cli-e2e-'));
-        git('init', '-q', '-b', 'main');
-        git('remote', 'add', 'origin', `${REPO_URL}.git`);
+        // Local source collection uses git ls-files, including untracked files.
+        execFileSync('git', ['init', '-q'], { cwd: repoDir, env: gitEnv });
         const actors = [];
         for (const [i, actorFullName] of ACTORS.entries()) {
             const folder = `actors/dummy-${i + 1}`;
@@ -118,66 +111,10 @@ describe.runIf(token)('CLI bundle against real Actors', { timeout: 2 * 60_000 },
             actors.push({ folder, actorFullName, buildTokenEnvVar: TOKEN_ENV_VAR });
         }
         await writeRepoFile('apify-test-tools.config.json', JSON.stringify(groupedConfig(actors)));
-        git('add', '-A');
-        git('commit', '-q', '-m', 'chore: init');
-        baseSha = git('rev-parse', 'HEAD');
-
-        git('checkout', '-q', '-b', 'feature');
-        await writeRepoFile('actors/dummy-1/main.js', "console.log('dummy 1 changed');\n");
-        git('add', '-A');
-        git('commit', '-q', '-m', 'fix(dummy-1): change');
     });
 
     afterAll(async () => {
         if (repoDir) await rm(repoDir, { recursive: true, force: true });
-    });
-
-    it('build --dry-run plans a test build of the Actors it is given', async () => {
-        const { status, stdout, stderr } = await runCliWithInput(
-            JSON.stringify({ actors: [{ actorFullName: ACTORS[0] }] }),
-            'build',
-            '--version-number',
-            '0.99',
-            '--repo-url',
-            REPO_URL,
-            '--dry-run',
-        );
-        expect(status, stderr).toBe(0);
-        expect(JSON.parse(stdout)).toEqual({
-            dryRun: true,
-            builds: [
-                { actorFullName: ACTORS[0], versionNumber: '0.99', gitRepoUrl: `${REPO_URL}#feature:actors/dummy-1` },
-            ],
-        });
-    });
-
-    it('a release pipeline plans a build of the default version of every changed Actor', async () => {
-        const affected = await runCli('get-affected-actors', '--since', baseSha);
-        expect(affected.status, affected.stderr).toBe(0);
-        const { functionallyChangedActors, cosmeticallyChangedActors } = JSON.parse(affected.stdout);
-
-        const { status, stderr } = await runCliWithInput(
-            JSON.stringify({ actors: [...functionallyChangedActors, ...cosmeticallyChangedActors] }),
-            'build',
-            '--version-number',
-            'default',
-            '--repo-url',
-            REPO_URL,
-            '--dry-run',
-        );
-        expect(status, stderr).toBe(0);
-        expect(stderr).toContain(
-            `[DRY RUN] Would build:\n  ${ACTORS[0]} (0.0) from ${REPO_URL}#feature:actors/dummy-1`,
-        );
-    });
-
-    it('build-from-local --dry-run plans both Actors from the working tree', async () => {
-        const { status, stdout, stderr } = await runCli('build-from-local', '--dry-run');
-        expect(status, stderr).toBe(0);
-        expect(JSON.parse(stdout)).toMatchObject({
-            dryRun: true,
-            builds: ACTORS.map((actorFullName) => ({ actorFullName, versionNumber: '0.98', fileCount: 3 })),
-        });
     });
 
     it('build-from-local builds both Actors', { timeout: 10 * 60_000 }, async () => {

@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 // Copies the checked-out PR code to the pr-testing branch, once no other run is building from it. The test version
-// (0.99) of every Actor builds from pr-testing for good, so the build that follows needs an Apify token that may only
-// build, not change the Actor.
+// (0.99) of every Actor builds from pr-testing for good (see `apify-test-tools setup-test-version`), so the build
+// that follows needs an Apify token that may only build, not change the Actor.
 //
 //     GITHUB_TOKEN=... PR_NUMBER=123 node .github/scripts/publish-pr-testing.mjs
 //

@@ -85,6 +85,8 @@ const testTargetsSchema = z.array(
         actorFullName: z.string().regex(ACTOR_FULL_NAME_REGEX, "Expected the Actor's full name, as owner/name"),
         buildId: z.string().optional(),
         buildNumber: z.string().optional(),
+        // From `build --wait-until docker-build`: the build was still running, so `test` waits for it first
+        finished: z.literal(false).optional(),
     }),
 );
 

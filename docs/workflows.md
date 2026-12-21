@@ -117,18 +117,21 @@ How a run with it works:
 2. Only one run at a time builds from `apify-test-tools/pr-testing`. A run that finds another one still building waits
    for it, checking every second for up to 60 minutes, and logs which run it's waiting for. The lock is released when
    the holder's build step ends, however it ends.
-3. `build --source-branch apify-test-tools/pr-testing` builds `0.99` as it is (see
-   [Building from a fixed branch](cli.md#building-from-a-fixed-branch---source-branch)). The tests then run on those
-   builds, without holding the lock.
+3. `build --source-branch apify-test-tools/pr-testing --wait-until docker-build` builds `0.99` as it is (see
+   [Building from a fixed branch](cli.md#building-from-a-fixed-branch---source-branch)). The step ends, and with it
+   the lock, as soon as every build has cloned `apify-test-tools/pr-testing` (checked against the commit the run
+   pushed), passed the `actor.json` and schema checks, and started its Docker build. A schema error still fails this
+   step. The builds go on while the dependencies install, and the Test step waits for them with the test tokens before
+   running the tests.
 
 `apify-test-tools/pr-testing` holds the PR's files without `.github/`. GitHub doesn't let the workflow token push
 changes to workflow files, and Actor builds don't read that folder. Fork PRs can't publish, as they can't build today.
 
 To opt a repository in:
 
-1. In Apify Console, check that every Actor has a version `0.99`, with the default version's env vars and a build tag
-   other than the default one (usually `latest`). Most have one from earlier PRs. Builds from
-   `apify-test-tools/pr-testing` fail without it.
+1. Run [`setup-test-version`](cli.md#setting-up-the-test-version-setup-test-version) once, with tokens that can change
+   the Actors. It points `0.99` at `apify-test-tools/pr-testing`, gives it the build tag `pr-testing`, and copies the
+   default version's plain env vars. Add the secret env vars it lists in Apify Console.
 2. If a branch ruleset covers every branch and requires pull requests or status checks, exclude
    `apify-test-tools/pr-testing` from it, or `apify-test-tools/**`. Rules that require signed commits or block force
    pushes need no change: the run makes the commit through GitHub's API, which signs it, and only moves the branch
@@ -149,17 +152,12 @@ To opt a repository in:
                 CONFIG_SECRETS: ...
     ```
 
-    Keep the build tokens that can change the Actors for now: the first time a PR builds an Actor, its `0.99` gets
-    pointed at `apify-test-tools/pr-testing`.
+4. Once a PR passes, replace the build tokens in `CONFIG_SECRETS` with tokens that only have the BUILD permission, here
+   and in [`public_push-build-latest.yaml`](#public_push-build-latestyaml). Its build only changes the default version
+   when the version doesn't point at the branch it builds already.
 
-4. Once each Actor's `0.99` builds from `apify-test-tools/pr-testing` (a PR built it, or you set its Git URL in Apify
-   Console to `<repo>#apify-test-tools/pr-testing`, with `:<folder>` for an Actor in a subfolder), replace the build
-   tokens in `CONFIG_SECRETS` with tokens that only have the BUILD permission, here and in
-   [`public_push-build-latest.yaml`](#public_push-build-latestyaml). Its build only changes the default version when the
-   version doesn't point at the branch it builds already.
-
-When you add an Actor or move one to another folder, point its `0.99` at `apify-test-tools/pr-testing` the same way.
-Until then, its build fails with a message that says so.
+Re-run `setup-test-version` when you add an Actor or move one to another folder. Until then, its build fails with
+a message that says so.
 
 To opt out, turn the input off and give the PR workflow a token that can change the Actors again. The next run points
 `0.99` back at the PR's branch.

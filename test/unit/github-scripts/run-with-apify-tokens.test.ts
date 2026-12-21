@@ -77,17 +77,11 @@ describe('run-with-apify-tokens.mjs', () => {
         await rm(cwd, { recursive: true, force: true });
     });
 
-    it('unpacks the tokens from the CONFIG_SECRETS secret', () => {
-        const { status, stderr, env } = run(ALL_SECRETS);
-        expect(status, stderr).toBe(0);
-        expect(env).toStrictEqual(BUILD_TOKENS);
-        expect(stderr).toContain('Passing 3 build token(s) to');
-    });
-
     it('passes on only the config names when CONFIG_SECRETS holds every secret of the caller', () => {
         const { status, stderr, env } = run({ ...ALL_SECRETS, NPM_TOKEN: 'npm', github_token: 'gh' });
         expect(status, stderr).toBe(0);
         expect(env).toStrictEqual(BUILD_TOKENS);
+        expect(stderr).toContain('Passing 3 build token(s) to');
     });
 
     it("passes on the tokens the tests run with: each Actor's testTokenEnvVar", () => {
@@ -119,7 +113,10 @@ describe('run-with-apify-tokens.mjs', () => {
         try {
             const { status, stdout, stderr } = run(ALL_SECRETS, ['--tokens', 'build'], emptyDir);
             expect(status).toBe(1);
-            expect(stderr).toContain('Config file "apify-test-tools.config.json" not found');
+            expect(stderr).toBe(
+                'Config file "apify-test-tools.config.json" not found in the current directory. ' +
+                    'Please create one with the required actor entries.\n',
+            );
             expect(stdout).toBe('');
         } finally {
             await rm(emptyDir, { recursive: true, force: true });

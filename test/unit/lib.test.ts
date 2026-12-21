@@ -33,7 +33,9 @@ describe('createStartRunFn()', () => {
         } as ActorClient);
 
         // Act
-        await createStartRunFn(new ApifyClient({ token: 'fake-token' }), '123', testContext)({ input: {} });
+        await createStartRunFn(new ApifyClient({ token: 'fake-token' }), testContext, async () => ({
+            actorId: '123',
+        }))({ input: {} });
 
         // Assert
         expect(actorCallMock).toHaveBeenCalledTimes(1);
@@ -51,7 +53,9 @@ describe('createStartRunFn()', () => {
         } as ActorClient);
 
         // Act
-        await createStartRunFn(new ApifyClient({ token: 'fake-token' }), '123', testContext)({ input: {} });
+        await createStartRunFn(new ApifyClient({ token: 'fake-token' }), testContext, async () => ({
+            actorId: '123',
+        }))({ input: {} });
 
         // Assert
         expect(actorCallMock).toHaveBeenCalledTimes(1);
@@ -66,7 +70,9 @@ describe('createStartRunFn()', () => {
         } as ActorClient);
 
         // Act
-        await createStartRunFn(new ApifyClient({ token: 'fake-token' }), '123', testContext)({ input: {} });
+        await createStartRunFn(new ApifyClient({ token: 'fake-token' }), testContext, async () => ({
+            actorId: '123',
+        }))({ input: {} });
 
         // Assert
         expect(ApifyClient.prototype.run).toHaveBeenCalledWith('fake-run-id');
@@ -87,7 +93,9 @@ describe('createStartRunFn()', () => {
         const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
 
         // Act
-        const result = createStartRunFn(new ApifyClient({ token: 'fake-token' }), '123', testContext)({ input: {} });
+        const result = createStartRunFn(new ApifyClient({ token: 'fake-token' }), testContext, async () => ({
+            actorId: '123',
+        }))({ input: {} });
 
         // Assert
         await expect(result).resolves.toBeDefined();

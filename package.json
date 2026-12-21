@@ -69,9 +69,8 @@
         "eslint": "^9.29.0",
         "eslint-config-prettier": "^10.1.5",
         "globals": "^17.0.0",
-        "husky": "^9.0.11",
         "knip": "^5.65.0",
-        "lint-staged": "^15.2.2",
+        "lefthook": "^2.3.3",
         "prettier": "^3.5.3",
         "tsx": "^4.20.3",
         "typescript": "^5.9.3",
@@ -102,11 +101,7 @@
         "test": "vitest run --exclude 'test/e2e/**'",
         "test:e2e": "vitest run test/e2e",
         "check-unused": "npx knip",
-        "prepare": "husky .husky || true"
-    },
-    "lint-staged": {
-        "*.js": "eslint",
-        "*.ts": "eslint"
+        "prepare": "lefthook install --reset-hooks-path"
     },
     "author": "oklinov",
     "license": "ISC"

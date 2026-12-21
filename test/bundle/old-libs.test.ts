@@ -64,13 +64,11 @@ describe.each(['@apify/test-tools', 'apify-test-tools'])('test with %s', (packag
         );
         expect(result.stdout).toBe('');
     });
+});
 
-    it.each([OLDEST_SUPPORTED_LIB_VERSION, `${OLDEST_SUPPORTED_LIB_VERSION}-beta.3`])(
-        'runs the tests with lib %s',
-        async (version) => {
-            const result = runTest(await repoWithLibVersion(packageName, version));
-            expect(result.status, result.stderr).toBe(0);
-            expect(JSON.parse(result.stdout)).toMatchObject({ success: true, summary: { total: 1, passed: 1 } });
-        },
-    );
+// One real Vitest run checks the bundle boundary; version comparisons and both package names are covered in units.
+it('runs tests with a supported prerelease lib', async () => {
+    const result = runTest(await repoWithLibVersion('@apify/test-tools', `${OLDEST_SUPPORTED_LIB_VERSION}-beta.3`));
+    expect(result.status, result.stderr).toBe(0);
+    expect(JSON.parse(result.stdout)).toMatchObject({ success: true, summary: { total: 1, passed: 1 } });
 });

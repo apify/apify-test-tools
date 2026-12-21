@@ -1,6 +1,6 @@
 {
     "name": "@apify/test-tools",
-    "version": "1.0.1",
+    "version": "1.0.2",
     "type": "module",
     "description": "Tools & lib to test Actors on the Apify platform",
     "publishConfig": {
@@ -35,6 +35,10 @@
             "types": "./dist/index.d.ts",
             "default": "./dist/index.js"
         },
+        "./ad-hoc": {
+            "types": "./dist/lib/ad-hoc.d.ts",
+            "default": "./dist/lib/ad-hoc.js"
+        },
         "./package.json": "./package.json"
     },
     "files": [
@@ -51,6 +55,8 @@
         "adm-zip": "^0.6.1",
         "apify-client": "^2.25.0",
         "ignore": "^7.0.5",
+        "oxc-parser": "^0.156.0",
+        "oxc-transform": "^0.156.0",
         "picomatch": "^4.0.7",
         "yargs": "^18.0.0",
         "zod": "^4.6.5"
@@ -68,9 +74,8 @@
         "eslint": "^9.29.0",
         "eslint-config-prettier": "^10.1.5",
         "globals": "^17.0.0",
-        "husky": "^9.0.11",
         "knip": "^5.65.0",
-        "lint-staged": "^15.2.2",
+        "lefthook": "^2.3.3",
         "prettier": "^3.5.3",
         "tsx": "^4.20.3",
         "typescript": "^5.9.3",
@@ -78,7 +83,13 @@
         "vitest": "^5.0.5"
     },
     "peerDependencies": {
-        "vitest": ">=5.0.0"
+        "vitest": ">=5.0.0",
+        "typescript": ">=5"
+    },
+    "peerDependenciesMeta": {
+        "typescript": {
+            "optional": true
+        }
     },
     "scripts": {
         "start": "npm run dist/bin/main.js",
@@ -95,11 +106,7 @@
         "test": "vitest run --exclude 'test/e2e/**'",
         "test:e2e": "vitest run test/e2e",
         "check-unused": "npx knip",
-        "prepare": "husky .husky || true"
-    },
-    "lint-staged": {
-        "*.js": "eslint",
-        "*.ts": "eslint"
+        "prepare": "lefthook install --reset-hooks-path"
     },
     "author": "oklinov",
     "license": "ISC"

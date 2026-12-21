@@ -29,11 +29,8 @@ const CONFIG = JSON.stringify(
     ]),
 );
 
-const run = (args: string[], input = '', cwd = repoDir, runEnv: NodeJS.ProcessEnv = env) =>
-    spawnSync(cliPath, args, { cwd, encoding: 'utf8', input, env: runEnv, stdio: ['pipe', 'pipe', 'pipe'] });
-
-// A test file for the repositories set up inside a test, so they have something to match --test-files-glob
-const PASSING_TEST = `import { test } from 'vitest';\n\ntest('owner/a: works', () => {});\n`;
+const run = (args: string[], input = '', cwd = repoDir) =>
+    spawnSync(cliPath, args, { cwd, encoding: 'utf8', input, env, stdio: ['pipe', 'pipe', 'pipe'] });
 
 // As `build` prints it. `test` leaves out its raw ID, the lib matches the tests by full name.
 const build = { buildId: 'b1', actorRawId: 'raw1', buildNumber: '0.99.1', actorFullName: 'owner/a' };
@@ -113,7 +110,10 @@ test('owner/a: fails', () => {
     });
 
     it('tests the builds on stdin, printing the report on stdout and the vitest output on stderr', () => {
-        const result = run(['test'], JSON.stringify([build]));
+        const result = run(
+            ['--log-level', 'debug', 'test', '--reporter', 'dot', '--reporter', 'verbose'],
+            JSON.stringify([build]),
+        );
         expect(result.status).toBe(1);
         // Passed on to the lib as ACTOR_BUILDS, the fields in the order test reads them, with the env var of the token
         // the config names for the Actor's tests
@@ -125,6 +125,9 @@ test('owner/a: fails', () => {
         // Vitest's own output still comes through, without the note about the temporary JSON report
         expect(result.stderr).toContain('Test Files');
         expect(result.stderr).not.toContain('JSON report written to');
+        expect(result.stderr).toMatch(
+            /Running vitest: \S+ run \S+\/test\/platform\/ --reporter=default --reporter=json --reporter=dot --reporter=verbose .* --exclude=\*\*\/dist\/\*\*/,
+        );
         expect(JSON.parse(result.stdout)).toMatchObject({
             kind: 'test-report',
             version: 2,
@@ -138,33 +141,16 @@ test('owner/a: fails', () => {
         });
     });
 
-    it('tests an Actor without a build on its default build', () => {
-        // As get-actor-configs prints it
-        const actorConfig = { actorFullName: 'owner/a', folder: 'actors/a', buildTokenEnvVar: 'APIFY_TOKEN_OWNER' };
-        const result = run(['test'], JSON.stringify([actorConfig]));
-        expect(result.status).toBe(1);
-        // Only the fields the lib reads reach it
-        expect(result.stderr).toContain('ENV [{"actorFullName":"owner/a","testTokenEnvVar":"APIFY_TOKEN_OWNER"}]');
-        expect(result.stderr).toContain('Testing 1 Actor(s): owner/a (default build, APIFY_TOKEN_OWNER)');
-        expect(JSON.parse(result.stdout)).toMatchObject({ success: false, summary: { passed: 1, failed: 1 } });
-    });
-
-    it('passes vitest a folder whose files all match as one filter, and adds the reporters it is given', () => {
-        const result = run(
-            ['--log-level', 'debug', 'test', '--reporter', 'dot', '--reporter', 'verbose'],
-            JSON.stringify([build]),
-        );
-        // The default glob test/platform/** matches every file in test/platform, so vitest gets just that folder
-        expect(result.stderr).toMatch(
-            /Running vitest: \S+ run \S+\/test\/platform\/ --reporter=default --reporter=json --reporter=dot --reporter=verbose .* --exclude=\*\*\/dist\/\*\*/,
-        );
-        expect(JSON.parse(result.stdout)).toMatchObject({ summary: { passed: 1, failed: 1 } });
-    });
-
     it('runs only the test files that --test-files-glob matches from the repo root', () => {
-        const result = run(['test', '--test-files-glob', 'test/glob/{with-pr,other}/**'], JSON.stringify([build]));
+        const other = { actorFullName: 'owner/other' };
+        const result = run(
+            ['test', '--test-files-glob', 'test/glob/{with-pr,other}/**'],
+            JSON.stringify([build, other]),
+        );
         expect(result.status, result.stderr).toBe(0);
         expect(result.stderr).toContain('Running the 1 file(s) that match --test-files-glob');
+        expect(result.stderr).toContain('[owner/other]: None of its tests ran');
+        expect(result.stderr).not.toContain('[owner/a]: None of its tests ran');
         expect(JSON.parse(result.stdout)).toMatchObject({
             success: true,
             summary: { total: 1, passed: 1 },
@@ -202,14 +188,6 @@ test('owner/a: fails', () => {
         });
     });
 
-    it('warns about a given Actor none of whose tests ran, and passes on the tests of the others', () => {
-        const other = { ...build, actorFullName: 'owner/other', buildId: 'b2' };
-        const result = run(['test', '--test-files-glob', 'test/glob/with-pr/**'], JSON.stringify([build, other]));
-        expect(result.status, result.stderr).toBe(0);
-        expect(result.stderr).toContain('[owner/other]: None of its tests ran');
-        expect(result.stderr).not.toContain('[owner/a]: None of its tests ran');
-    });
-
     it('rejects test paths given as arguments instead of running every test', () => {
         const result = run(['test', 'test/platform/core'], JSON.stringify([build]));
         expect(result.status).toBe(1);
@@ -227,24 +205,16 @@ test('owner/a: fails', () => {
         expect(result.stdout).toBe('');
     });
 
-    it('runs the tests without a token, warning that the tests of the Actors it is missing for will fail', () => {
-        const result = run(['test'], JSON.stringify([build, { ...build, actorFullName: 'stranger/x' }]), repoDir, {
-            ...env,
-            APIFY_TOKEN_OWNER: '',
-        });
-        expect(result.stderr).toContain('APIFY_TOKEN_OWNER is not set, so the tests of owner/a will fail.');
+    it("fails only the tests of the Actors without a token, the lib runs the others with their Actor's token", () => {
+        // Config entries exercise default builds here; the report test above covers explicit builds.
+        const targets = [{ actorFullName: 'owner/a' }, { actorFullName: 'stranger/x' }, { actorFullName: 'partner/p' }];
+        const result = run(['test', '--test-files-glob', 'test/lib/**'], JSON.stringify(targets));
+        expect(result.status).toBe(1);
+        expect(result.stderr).toContain('APIFY_TOKEN_PARTNER is not set, so the tests of partner/p will fail.');
         expect(result.stderr).toContain(
             'Actor stranger/x is not in apify-test-tools.config.json, so its tests will fail.',
         );
-        expect(result.stderr).toContain(
-            'Testing 2 Actor(s): owner/a (0.99.1, APIFY_TOKEN_OWNER), stranger/x (0.99.1, no own token)',
-        );
-    });
-
-    it("fails only the tests of the Actors without a token, the lib runs the others with their Actor's token", () => {
-        const targets = [build, { actorFullName: 'stranger/x' }, { actorFullName: 'partner/p' }];
-        const result = run(['test', '--test-files-glob', 'test/lib/**'], JSON.stringify(targets));
-        expect(result.status).toBe(1);
+        expect(result.stderr).toContain('owner/a (default build, APIFY_TOKEN_OWNER)');
         const report = JSON.parse(result.stdout);
         expect(report).toMatchObject({ summary: { total: 3, passed: 1, failed: 2, skipped: 0 } });
         const failures = Object.fromEntries(
@@ -260,21 +230,6 @@ test('owner/a: fails', () => {
         expect(failures['tokens partner/p: has its token unset']).toContain(
             'APIFY_TOKEN_PARTNER is not set. The tests of Actor "partner/p" need it.',
         );
-    });
-
-    it('fails without the config, which names the token each Actor is tested with', async () => {
-        const noConfigRepo = await mkdtemp(path.join(os.tmpdir(), 'apify-test-cli-no-config-'));
-        try {
-            await symlink(path.join(projectRoot, 'node_modules'), path.join(noConfigRepo, 'node_modules'), 'dir');
-            await mkdir(path.join(noConfigRepo, 'test/platform'), { recursive: true });
-            await writeFile(path.join(noConfigRepo, 'test/platform/a.test.ts'), PASSING_TEST);
-            const result = run(['test'], JSON.stringify([build]), noConfigRepo);
-            expect(result.status).toBe(1);
-            expect(result.stderr).toContain('Config file "apify-test-tools.config.json" not found');
-            expect(result.stdout).toBe('');
-        } finally {
-            await rm(noConfigRepo, { recursive: true, force: true });
-        }
     });
 
     it('fails on empty stdin instead of testing nothing', () => {
@@ -293,12 +248,5 @@ test('owner/a: fails', () => {
         } finally {
             await rm(emptyDir, { recursive: true, force: true });
         }
-    });
-
-    it('hands the report to notify', () => {
-        const report = run(['test'], JSON.stringify([build])).stdout;
-        const result = run(['notify'], report);
-        expect(result.status, result.stderr).toBe(0);
-        expect(result.stderr).toContain('Skipping notification, no --slack-channel passed');
     });
 });

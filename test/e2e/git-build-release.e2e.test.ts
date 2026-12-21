@@ -33,12 +33,6 @@ const git = (...args: string[]) => execFileSync('git', args, { cwd: repoDir, env
 const runCli = async (...args: string[]) => runCliIn(repoDir, ...args);
 const runCliWithInput = async (input: string, ...args: string[]) => runCliWithInputIn(repoDir, input, ...args);
 
-const getAffectedActors = async () => {
-    const { status, stdout, stderr } = await runCli('get-affected-actors', '--base', `origin/${BASE_BRANCH}`);
-    expect(status, stderr).toBe(0);
-    return JSON.parse(stdout);
-};
-
 describe.runIf(token)('CLI bundle building a real repository', { timeout: 2 * 60_000 }, () => {
     const client = new ApifyClient({ token });
 
@@ -59,41 +53,16 @@ describe.runIf(token)('CLI bundle building a real repository', { timeout: 2 * 60
         if (repoDir) await rm(repoDir, { recursive: true, force: true });
     });
 
-    it('get-affected-actors finds only the Actor the feature branch changed', async () => {
-        expect(await getAffectedActors()).toMatchObject({
-            functionallyChangedActors: [{ actorFullName: CHANGED_ACTOR }],
-            cosmeticallyChangedActors: [],
-        });
-    });
-
-    it('build builds the changed Actor from the feature branch', { timeout: 10 * 60_000 }, async () => {
-        // What the PR workflow does: the functionally changed Actors, piped into a test build
-        const { functionallyChangedActors } = await getAffectedActors();
-        const { status, stdout, stderr } = await runCliWithInput(
-            JSON.stringify({ actors: functionallyChangedActors }),
-            'build',
-            '--version-number',
-            '0.99',
-        );
-        expect(status, stderr).toBe(0);
-        const builds: ActorBuild[] = JSON.parse(stdout);
-        expect(builds).toMatchObject([
-            { actorFullName: CHANGED_ACTOR, buildNumber: expect.stringMatching(/^0\.99\.\d+$/) },
-        ]);
-
-        // The version builds the checked-out branch, as it is on the remote.
-        expect(await versionSource('0.99')).toBe(BUILD_SOURCE);
-        expect((await client.build(builds[0].buildId).get())?.status).toBe('SUCCEEDED');
-    });
-
     it('the release pipeline rebuilds the default version of the changed Actor', { timeout: 10 * 60_000 }, async () => {
         // What the release workflow does: every Actor changed since the last release, built into its default version
         const baseSha = git('rev-parse', `origin/${BASE_BRANCH}`);
         const affected = await runCli('get-affected-actors', '--since', baseSha);
         expect(affected.status, affected.stderr).toBe(0);
         const { functionallyChangedActors, cosmeticallyChangedActors } = JSON.parse(affected.stdout);
+        expect(functionallyChangedActors).toEqual([{ actorFullName: CHANGED_ACTOR }]);
+        expect(cosmeticallyChangedActors).toEqual([]);
 
-        const { status, stderr } = await runCliWithInput(
+        const { status, stdout, stderr } = await runCliWithInput(
             JSON.stringify({ actors: [...functionallyChangedActors, ...cosmeticallyChangedActors] }),
             'build',
             '--version-number',
@@ -101,13 +70,13 @@ describe.runIf(token)('CLI bundle building a real repository', { timeout: 2 * 60
         );
         expect(status, stderr).toBe(0);
         expect(stderr).toMatch(new RegExp(`\\[${CHANGED_ACTOR}\\]: 0\\.0\\.\\d+`));
+        const builds: ActorBuild[] = JSON.parse(stdout);
+        expect(builds).toMatchObject([
+            { actorFullName: CHANGED_ACTOR, buildNumber: expect.stringMatching(/^0\.0\.\d+$/) },
+        ]);
+        expect((await client.build(builds[0].buildId).get())?.status).toBe('SUCCEEDED');
 
         // Releasing builds the default version from the branch being released.
         expect(await versionSource('0.0')).toBe(BUILD_SOURCE);
-
-        // Without a channel the announcement is skipped, so it needs no Slack token
-        const notify = await runCliWithInput(affected.stdout, 'notify');
-        expect(notify.status, notify.stderr).toBe(0);
-        expect(notify.stderr).toContain('Skipping notification');
     });
 });

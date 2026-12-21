@@ -33,7 +33,7 @@ describe('public types', () => {
     });
 
     it('exports the types of the run options and results', () => {
-        expectTypeOf<RunOptions<{ query: string }>['input']>().toEqualTypeOf<{ query: string }>();
+        expectTypeOf<RunOptions<{ query: string }>['input']>().toEqualTypeOf<{ query: string } | undefined>();
         expectTypeOf<ActorTestOptions['retry']>().not.toBeNever();
         expectTypeOf<Awaited<ReturnType<RunTestResult['getStatistics']>>>().toEqualTypeOf<
             CrawlerStatistics | undefined

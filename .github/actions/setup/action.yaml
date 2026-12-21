@@ -1,13 +1,9 @@
-name: Checkout and restore dependencies
-description: Checkout and restore dependencies
+name: Setup
+description: >-
+    Checks out the repository, sets up Node.js and puts the bundled apify-test-tools CLI on PATH. Installs no
+    dependencies: steps that need them run install-dependencies after this, and steps that hold secrets but don't
+    need them (finding affected Actors, building, notifying) run before it.
 inputs:
-    npm-token:
-        description: >-
-            Token for installing private npm packages. Exported as both NPM_TOKEN (what a
-            committed .npmrc usually references) and NODE_AUTH_TOKEN (what setup-node's
-            generated .npmrc references), and only on the dependency install steps, so it
-            never reaches the build or test steps. Use a read-only token.
-        required: false
     config-secrets:
         description: >-
             The CONFIG_SECRETS workflow secret, if the caller passed one. Every value inside it is
@@ -22,7 +18,6 @@ outputs:
             this repo out again, since the workspace holds the caller's repo, not this one.
         value: ${{ steps.scripts-path.outputs.path }}
 
-# Sets common steps and ensure we use cached node_modules
 # The reusable workflows load this with `uses: $/...`, which resolves to the same commit as the
 # workflow itself, so testing a change here only needs the caller pointed at your branch.
 runs:
@@ -43,13 +38,16 @@ runs:
               # We want to test our branch, not GitHub's fake merge commit (we must test that before merging anyway)
               # head_ref must be used for pull_request but for push and schedule events we have to use ref to get the branch name
               ref: ${{ github.head_ref || github.ref }}
+              # By default the checkout saves the job's token in .git/config, where install scripts and tests could
+              # read it. Nothing after the checkout fetches or pushes, so nothing needs it there.
+              persist-credentials: false
 
         - name: Use Node.js 24
           uses: actions/setup-node@v5
           with:
               node-version: 24
               # v5 caches automatically when package.json has a `packageManager` field.
-              # The node_modules cache below is the only cache we want.
+              # The node_modules cache of install-dependencies is the only cache we want.
               package-manager-cache: false
 
         # `github.action_path` only resolves inside this composite action, but the steps that use
@@ -60,61 +58,6 @@ runs:
           id: scripts-path
           shell: bash
           run: echo "path=$(cd "${{ github.action_path }}/../../scripts" && pwd)" >> "$GITHUB_OUTPUT"
-
-        # A repo is on pnpm when it has a pnpm-lock.yaml and no package-lock.json.
-        - name: Detect package manager
-          id: package-manager
-          shell: bash
-          run: |
-              if [ -f pnpm-lock.yaml ] && [ ! -f package-lock.json ]; then
-                  echo "name=pnpm" >> "$GITHUB_OUTPUT"
-              else
-                  echo "name=npm" >> "$GITHUB_OUTPUT"
-              fi
-
-        # Takes the pnpm version from the `packageManager` field of the repo's package.json.
-        - name: Install pnpm
-          if: steps.package-manager.outputs.name == 'pnpm'
-          uses: pnpm/action-setup@v6
-
-        - name: Cache dependencies npm
-          if: steps.package-manager.outputs.name == 'npm'
-          id: check-dependencies-cache
-          uses: actions/cache@v5
-          with:
-              path: node_modules
-              key: modules-npm-${{ hashFiles('package-lock.json') }}
-
-        - name: install npm dependencies
-          if: steps.package-manager.outputs.name == 'npm' && steps.check-dependencies-cache.outputs.cache-hit != 'true'
-          shell: bash
-          env:
-              NPM_TOKEN: ${{ inputs.npm-token }}
-              NODE_AUTH_TOKEN: ${{ inputs.npm-token }}
-          run: npm ci
-
-        # Caching node_modules would miss each workspace package's own node_modules, so we cache the
-        # store and always install; with a warm store that only links files.
-        - name: Resolve pnpm store path
-          if: steps.package-manager.outputs.name == 'pnpm'
-          id: pnpm-store
-          shell: bash
-          run: echo "path=$(pnpm store path --silent)" >> "$GITHUB_OUTPUT"
-
-        - name: Cache pnpm store
-          if: steps.package-manager.outputs.name == 'pnpm'
-          uses: actions/cache@v5
-          with:
-              path: ${{ steps.pnpm-store.outputs.path }}
-              key: pnpm-store-${{ hashFiles('pnpm-lock.yaml') }}
-
-        - name: install pnpm dependencies
-          if: steps.package-manager.outputs.name == 'pnpm'
-          shell: bash
-          env:
-              NPM_TOKEN: ${{ inputs.npm-token }}
-              NODE_AUTH_TOKEN: ${{ inputs.npm-token }}
-          run: pnpm install --frozen-lockfile
 
         # The CLI the workflows call ships with this action as one bundled file (npm run bundle), so
         # nothing is installed for it. The repo's node_modules stays exactly what its lockfile says,

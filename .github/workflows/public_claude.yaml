@@ -11,7 +11,10 @@ on:
             extra_allowed_tools:
                 default: ''
                 type: string
-                description: Comma-separated list of additional tool patterns to append to --allowedTools (e.g. "Bash(npm run e2e),Bash(npm run typecheck)")
+                description: >-
+                    Comma-separated list of additional tool patterns to append to --allowedTools (e.g.
+                    "Bash(npm run e2e),Bash(npm run typecheck)"). Tools like `npm run e2e` run the repo's dependency
+                    code with this job's permissions: write access to code, PRs and issues, and an OIDC token.
                 required: false
         secrets:
             ANTHROPIC_API_KEY:
@@ -45,7 +48,8 @@ jobs:
               env:
                   EXTRA_ALLOWED_TOOLS: ${{ inputs.extra_allowed_tools }}
               run: |
-                  BASE_TOOLS="Bash(gh pr*),Bash(gh api*),Bash(gh issue*),Bash(npm ci)"
+                  # --ignore-scripts: the install scripts of dependencies would run with this job's write access
+                  BASE_TOOLS="Bash(gh pr*),Bash(gh api*),Bash(gh issue*),Bash(npm ci --ignore-scripts)"
                   if [ -n "$EXTRA_ALLOWED_TOOLS" ]; then
                       ALLOWED_TOOLS="${BASE_TOOLS},${EXTRA_ALLOWED_TOOLS}"
                   else

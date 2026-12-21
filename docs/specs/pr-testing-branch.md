@@ -140,7 +140,7 @@ Two PRs can't use `apify-test-tools/pr-testing` at once. If PR B pushes before P
 - **The group is held for the whole job:** a waiting job gets its runner only once the group frees up, then sets up, checks out the full history, restores the stored builds and finds the affected Actors before it pushes. That's the cost of each handoff, estimated at 20–30 s, to be measured in the spike.
 - **Runs with nothing to build wait too** while another run builds: the group is entered before the job knows whether it has anything to build.
 
-The push is still a compare-and-swap, `git push --force-with-lease=apify-test-tools/pr-testing:<tip it fetched>`. Inside the queue nothing else pushes, so a rejected push means something outside it did: the run fails and says so, rather than overwriting code another build may be cloning.
+Moving the branch is still a compare-and-swap: a fast-forward-only update, `PATCH /repos/{owner}/{repo}/git/refs/heads/apify-test-tools/pr-testing` with `force: false`, onto a commit whose parent is the tip it fetched (or `POST .../git/refs`, which fails if the branch exists). Inside the queue nothing else moves it, so a rejected update means something outside it did: the run fails and says so, rather than overwriting code another build may be cloning.
 
 Each commit still names its PR and run, so `git log apify-test-tools/pr-testing` shows what every build of `0.99` contained:
 
@@ -168,17 +168,21 @@ Two passes wouldn't fix this. The check looks at what the push changes on `apify
 
 Any pair of PRs whose `.github/workflows` differ would hit this, so it would come and go at random.
 
-The fix: the commit pushed to `apify-test-tools/pr-testing` is the PR head's tree with `.github/` removed, and its parent is the previous `apify-test-tools/pr-testing` tip. The workflow files on `apify-test-tools/pr-testing` then never change, so the refusal can't happen. Actor builds don't read `.github/`.
+The fix: the commit published to `apify-test-tools/pr-testing` is the PR head's tree with `.github/` removed, and its parent is the previous `apify-test-tools/pr-testing` tip. The workflow files on `apify-test-tools/pr-testing` then never change, so the refusal can't happen. Actor builds don't read `.github/`.
+
+The commit is made through GitHub's Git database API, not pushed, because organizations can require signed commits on every branch: apify-store has a ruleset that does, with no bypass, and a commit made with `git` in CI has no signature. GitHub signs a commit made through the API with `GITHUB_TOKEN` when the request names no author, committer or signature, so the commit is the github-actions bot's and verified. The tree is computed locally, and only its top-level entries are sent: every subtree and file they point to is already on GitHub, as part of the checked-out commit.
 
 ```bash
 export GIT_INDEX_FILE="$RUNNER_TEMP/pr-testing.index"
 git read-tree HEAD
 git rm -r -q --cached --ignore-unmatch .github
 tree=$(git write-tree)
-commit=$(git commit-tree "$tree" -p "$prev_tip" -m "$message")   # message as in 2
+# POST /repos/{owner}/{repo}/git/trees   {"tree": <the entries of `git ls-tree $tree`>}   -> must return $tree
+# POST /repos/{owner}/{repo}/git/commits {"message": ..., "tree": $tree, "parents": [$prev_tip]}   # message as in 2
+# then the fast-forward-only ref update of section 2, and `git fetch origin <commit>` for `build --source-branch`
 ```
 
-Pushes made with `GITHUB_TOKEN` don't trigger `on: push` workflows, so `apify-test-tools/pr-testing` doesn't run anything by itself.
+Changes made with `GITHUB_TOKEN` don't trigger `on: push` workflows, so `apify-test-tools/pr-testing` doesn't run anything by itself.
 
 ## 4. One-off setup: `apify-test-tools setup-test-version`
 

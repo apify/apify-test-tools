@@ -99,14 +99,14 @@ export const getCurrentBranch = async (): Promise<string> => {
 export const PR_TESTING_BRANCH = 'apify-test-tools/pr-testing';
 
 /**
- * The directory left out of what the PR workflow pushes to the pr-testing branch. GitHub refuses pushes from the
- * workflow token that change workflow files, and pr-testing jumps between unrelated PRs whose workflow files
+ * The directory left out of what the PR workflow publishes to the pr-testing branch. GitHub refuses changes from the
+ * workflow token to workflow files, and pr-testing jumps between unrelated PRs whose workflow files
  * differ, so it never holds any. Actor builds don't read it.
  */
 export const PR_TESTING_EXCLUDED_DIR = '.github';
 
 /**
- * The tree of a commit without the top-level PR_TESTING_EXCLUDED_DIR: what the PR workflow pushes to pr-testing.
+ * The tree of a commit without the top-level PR_TESTING_EXCLUDED_DIR: what the PR workflow publishes to pr-testing.
  * Written to the object store through a throwaway index, so neither the working tree nor the real index change.
  */
 export const getPrTestingTree = async (ref: string): Promise<string> => {

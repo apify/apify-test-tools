@@ -41,6 +41,17 @@ describe('build and notify CLI', () => {
         expect(result.stderr).toContain('Missing required argument: version-number');
     });
 
+    it('builds nothing for an empty list from a fixed source branch, without needing the branch', () => {
+        const result = runBuild('{"actors":[]}', [
+            '--version-number',
+            '0.99',
+            '--source-branch',
+            'apify-test-tools/pr-testing',
+        ]);
+        expect(result.status, result.stderr).toBe(0);
+        expect(JSON.parse(result.stdout)).toStrictEqual([]);
+    });
+
     it('notify takes one channel per call', () => {
         const result = run(['notify', '--slack-channel', '#a', '--slack-channel', '#b'], '{}');
         expect(result.status).toBe(1);

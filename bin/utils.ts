@@ -28,6 +28,8 @@ export const listRepoFilePaths = async (repoRoot: string, subDir: string): Promi
     return output.split('\0').filter(Boolean);
 };
 
+const GITIGNORE_CHUNK_SIZE = 1000;
+
 /**
  * Given existing file paths relative to the repo root, returns the subset that `git` would exclude because of
  * .gitignore rules (including nested .gitignore files, `.git/info/exclude`, and global excludes —
@@ -37,23 +39,30 @@ export const listRepoFilePaths = async (repoRoot: string, subDir: string): Promi
 export const getGitignoredPaths = async (relativePaths: string[], cwd?: string): Promise<Set<string>> => {
     if (relativePaths.length === 0) return new Set();
 
-    const output = await runGitCommand(
-        [
-            '--literal-pathspecs',
-            'ls-files',
-            '--others',
-            '--ignored',
-            '--exclude-standard',
-            '-z',
-            '--',
-            ...relativePaths,
-        ],
-        {
-            cwd,
-            operation: 'check which repository paths are ignored',
-        },
-    );
-    return new Set(output.split('\0').filter(Boolean));
+    // In chunks: a repo with node_modules has more paths than argv can hold (E2BIG).
+    const ignored = new Set<string>();
+    for (let start = 0; start < relativePaths.length; start += GITIGNORE_CHUNK_SIZE) {
+        const output = await runGitCommand(
+            [
+                '--literal-pathspecs',
+                'ls-files',
+                '--others',
+                '--ignored',
+                '--exclude-standard',
+                '-z',
+                '--',
+                ...relativePaths.slice(start, start + GITIGNORE_CHUNK_SIZE),
+            ],
+            {
+                cwd,
+                operation: 'check which repository paths are ignored',
+            },
+        );
+        for (const ignoredPath of output.split('\0')) {
+            if (ignoredPath) ignored.add(ignoredPath);
+        }
+    }
+    return ignored;
 };
 
 export type SourceFile = { name: string; content: Buffer };

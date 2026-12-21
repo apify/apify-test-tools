@@ -5,10 +5,18 @@ name: Move major version tag
 # live in the same commit, so whatever the tag points at is consistent on its own.
 
 on:
+    # Manual rollback or retry, using the same validation as the automatic publisher.
+    workflow_dispatch:
+        inputs:
+            ref:
+                description: Full commit SHA in master's history. Defaults to the triggering master commit.
+                required: false
+                type: string
+                default: ''
     workflow_call:
         inputs:
             ref:
-                description: Commit to move the tag to. Defaults to the commit that triggered the caller.
+                description: Full commit SHA in master's history. Defaults to the triggering master commit.
                 type: string
                 default: ''
 
@@ -22,6 +30,8 @@ concurrency:
 jobs:
     move_major_tag:
         name: Move major version tag
+        # Both automatic and manual publishing must run from protected master.
+        if: ${{ github.ref == 'refs/heads/master' && github.ref_protected }}
         runs-on: ubuntu-latest
         permissions:
             contents: write
@@ -49,11 +59,29 @@ jobs:
             - name: Checkout repository
               uses: actions/checkout@v6
               with:
-                  ref: ${{ inputs.ref || github.sha }}
+                  ref: refs/heads/master
+                  fetch-depth: 0
+
+            - name: Validate target commit
+              id: target
+              env:
+                  TARGET_REF: ${{ inputs.ref || github.sha }}
+              shell: bash
+              run: |
+                  if [[ ! "$TARGET_REF" =~ ^[0-9a-f]{40}$ ]]; then
+                      echo "::error::The target must be a full commit SHA from master's history."
+                      exit 1
+                  fi
+                  TARGET_SHA="$(git rev-parse --verify --end-of-options "${TARGET_REF}^{commit}")"
+                  if ! git merge-base --is-ancestor "$TARGET_SHA" refs/remotes/origin/master; then
+                      echo "::error::The target commit is not in master's history."
+                      exit 1
+                  fi
+                  echo "sha=$TARGET_SHA" >> "$GITHUB_OUTPUT"
 
             - name: Move tag
               env:
-                  TARGET_SHA: ${{ inputs.ref || github.sha }}
+                  TARGET_SHA: ${{ steps.target.outputs.sha }}
               run: |
                   git tag -f "$MAJOR_TAG" "$TARGET_SHA"
                   git push -f origin "refs/tags/$MAJOR_TAG"

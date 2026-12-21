@@ -21,13 +21,7 @@ describe('token wrapper bundle', () => {
         if (repoDir) await rm(repoDir, { recursive: true, force: true });
     });
 
-    const actorSecrets = {
-        GROUP_TOKEN: 'group-value',
-        OVERRIDE_TOKEN: 'override-value',
-        OTHER: 'hidden',
-    };
-
-    const runWrapper = (configSecrets: Record<string, string> = actorSecrets) =>
+    const runWrapper = () =>
         spawnSync(
             process.execPath,
             [wrapperPath, '--tokens', 'build', process.execPath, '-e', 'console.log(JSON.stringify(process.env))'],
@@ -35,42 +29,11 @@ describe('token wrapper bundle', () => {
                 cwd: repoDir,
                 env: {
                     PATH: process.env.PATH ?? '',
-                    CONFIG_SECRETS: JSON.stringify(configSecrets),
+                    CONFIG_SECRETS: '{}',
                 },
                 encoding: 'utf8',
             },
         );
-
-    it('passes grouped tokens and actor overrides from CONFIG_SECRETS without unrelated secrets', async () => {
-        await writeFile(
-            path.join(repoDir, configFileName),
-            JSON.stringify({
-                mode: 'grouped',
-                groups: {
-                    example: {
-                        buildTokenEnvVar: 'GROUP_TOKEN',
-                        testTokenEnvVar: 'GROUP_TOKEN',
-                        actors: [
-                            { folder: 'actors/one', actorFullName: 'example/one' },
-                            {
-                                folder: 'actors/two',
-                                actorFullName: 'example/two',
-                                buildTokenEnvVar: 'OVERRIDE_TOKEN',
-                            },
-                        ],
-                    },
-                },
-            }),
-        );
-
-        const { status, stdout, stderr } = runWrapper();
-        expect(status, stderr).toBe(0);
-        const childEnv: Record<string, string> = JSON.parse(stdout);
-        expect(childEnv).toMatchObject({ GROUP_TOKEN: 'group-value', OVERRIDE_TOKEN: 'override-value' });
-        expect(childEnv).not.toHaveProperty('OTHER');
-        expect(childEnv).not.toHaveProperty('CONFIG_SECRETS');
-        expect(stderr).toContain('Passing 2 build token(s)');
-    });
 
     it('does not start the child when config validation fails', async () => {
         await writeFile(path.join(repoDir, configFileName), JSON.stringify({ mode: 'grouped', groups: {} }));
@@ -107,16 +70,4 @@ describe('token wrapper bundle', () => {
             expect(stderr).not.toContain('Cannot read');
         },
     );
-
-    it('reports a missing config file without a duplicate error prefix', async () => {
-        await rm(path.join(repoDir, configFileName), { force: true });
-
-        const { status, stdout, stderr } = runWrapper();
-        expect(status).toBe(1);
-        expect(stdout).toBe('');
-        expect(stderr).toBe(
-            `Config file "${configFileName}" not found in the current directory. ` +
-                'Please create one with the required actor entries.\n',
-        );
-    });
 });

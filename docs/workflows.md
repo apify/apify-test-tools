@@ -117,15 +117,17 @@ the PR's code there instead. The build tokens then only need the BUILD permissio
 
 How a run with it works:
 
-1. Once it has found the affected Actors, and before any dependency is installed, the run copies the PR's code to
+1. Only one run at a time runs `platformBuild`: it's in one
+   [concurrency group](https://docs.github.com/en/actions/how-tos/write-workflows/choose-when-workflows-run/control-workflow-concurrency)
+   for the repository, with `queue: max`. GitHub queues the other runs' `platformBuild` jobs, up to 100, roughly in the
+   order they started waiting, and shows them as waiting. The group is free as soon as the job ends, however it ends.
+   Runs with nothing to build are queued too, so they wait while another run builds.
+2. Once it has found the affected Actors, and before any dependency is installed, the run copies the PR's code to
    `apify-test-tools/pr-testing`. This is the only step that gets the GitHub token. A run with nothing to build skips
-   it, and never waits for the lock.
-2. Only one run at a time builds from `apify-test-tools/pr-testing`. A run that finds another one still building waits
-   for it, checking every second for up to 60 minutes, and logs which run it's waiting for. The lock is released when
-   the holder's build step ends, however it ends.
+   it.
 3. `build --source-branch apify-test-tools/pr-testing` builds `0.99` as it is (see
    [Building from a fixed branch](cli.md#building-from-a-fixed-branch---source-branch)). The tests then run on those
-   builds, without holding the lock.
+   builds, without holding the group.
 
 `apify-test-tools/pr-testing` holds the PR's files without `.github/`. GitHub doesn't let the workflow token push
 changes to workflow files, and Actor builds don't read that folder. Fork PRs can't publish, as they can't build today.
@@ -137,7 +139,7 @@ To opt a repository in:
    `apify-test-tools/pr-testing` fail without it.
 2. If a branch ruleset covers every branch (for example, blocking force pushes), exclude `apify-test-tools/pr-testing`
    from it, or `apify-test-tools/**`.
-3. Turn the input on, and grant the permissions on the calling job. A reusable workflow can't ask for them itself
+3. Turn the input on, and grant the permission on the calling job. A reusable workflow can't ask for it itself
    without breaking every caller that doesn't opt in:
 
     ```yaml
@@ -145,7 +147,6 @@ To opt a repository in:
         buildAndTest:
             permissions:
                 contents: write # to push apify-test-tools/pr-testing
-                actions: read # to see whether the run holding apify-test-tools/pr-testing finished building
             uses: apify/apify-test-tools/.github/workflows/public_pr-build-test.yaml@workflows-v1
             with:
                 use-pr-testing-branch: true

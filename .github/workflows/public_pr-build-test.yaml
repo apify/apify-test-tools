@@ -18,8 +18,8 @@ on:
                 type: boolean
                 default: true
                 required: false
-            # Opt-in: copy the PR code to the fixed apify-test-tools/pr-testing branch and build 0.99 from there, so the build tokens
-            # only need the BUILD permission. Needs `contents: write` and `actions: read` on the calling job. See
+            # Opt-in: copy the PR code to the fixed apify-test-tools/pr-testing branch and build 0.99 from there, so
+            # the build tokens only need the BUILD permission. Needs `contents: write` on the calling job. See
             # "Building from the fixed branch" in docs/workflows.md.
             use-pr-testing-branch:
                 type: boolean
@@ -52,10 +52,20 @@ jobs:
     platformBuild:
         if: ${{ !inputs.skip-platform-tests }}
         runs-on: ubuntu-latest
+        # With use-pr-testing-branch, only one run at a time may use the branch, from its push until its builds have
+        # cloned it. So this job is in one concurrency group for the whole repository, and `queue: max` makes GitHub
+        # queue the other runs' jobs (up to 100) in the order they started waiting, instead of cancelling all but the
+        # newest. Without the input, each run gets a group of its own and never waits.
+        # The group is entered before the job starts, so a run with nothing to build waits too when another run builds.
+        # Keeping this one job (rather than a separate one for the push and the build) adds no job, and so no wait
+        # for a runner, before the Apify builds start.
+        concurrency:
+            group: ${{ inputs.use-pr-testing-branch && 'apify-test-tools/pr-testing' || format('apify-test-tools-build-{0}-{1}', github.run_id, github.run_attempt) }}
+            queue: max
         # No `permissions` here, unlike the other jobs: with use-pr-testing-branch this job pushes to pr-testing,
-        # which needs `contents: write` and `actions: read`. A job's permissions can't depend on an input, and asking
-        # for more than the caller grants fails the whole run at startup, so it takes what the caller grants. It runs
-        # no dependency code, only the publish step gets the token, and the checkout doesn't keep it.
+        # which needs `contents: write`. A job's permissions can't depend on an input, and asking for more than the
+        # caller grants fails the whole run at startup, so it takes what the caller grants. It runs no dependency
+        # code, only the publish step gets the token, and the checkout doesn't keep it.
         outputs:
             builds: ${{ steps.result.outputs.builds }}
             head: ${{ steps.result.outputs.head }}
@@ -98,9 +108,9 @@ jobs:
                   apify-test-tools get-affected-actors "${args[@]}" --stored-builds pr-builds.json > affected.json
                   echo "needs-build=$(jq '(.functionallyChangedActors + .testChangedActors) | length > 0' affected.json)" >> "$GITHUB_OUTPUT"
 
-            # With use-pr-testing-branch, copies the PR's code to pr-testing once no other run builds from it, see
-            # publish-pr-testing.mjs. The only step that gets the GitHub token. Skipped when there is nothing to
-            # build, so such a run never waits for the lock nor takes it.
+            # With use-pr-testing-branch, copies the PR's code to pr-testing, see publish-pr-testing.mjs. The
+            # concurrency group of the job makes sure no other run builds from it meanwhile. The only step that gets
+            # the GitHub token. Skipped when there is nothing to build.
             # Fork PRs get a read-only token and no secrets, so they can't publish nor build, as before.
             - name: Publish to the pr-testing branch
               if: inputs.use-pr-testing-branch && github.event.pull_request.head.repo.full_name == github.repository && steps.affected.outputs.needs-build == 'true'
@@ -116,9 +126,9 @@ jobs:
             # run-with-apify-tokens.mjs reads the build token names from apify-test-tools.config.json
             # and hands the build those secrets and nothing else, so the tokens stay in this one command instead of the whole job.
             # The library never sees secrets it doesn't need
-            # With use-pr-testing-branch, 0.99 builds from pr-testing as it is, and other PRs wait until this step
-            # ends to publish there (publish-pr-testing.mjs looks for this step by its name, in any job of the run)
-            - name: ${{ inputs.use-pr-testing-branch && 'Build (holds the pr-testing lock)' || 'Build' }}
+            # With use-pr-testing-branch, 0.99 builds from pr-testing as it is, and other PRs wait until this job
+            # ends to publish there
+            - name: Build
               # bash rather than the default shell, for pipefail
               shell: bash
               env:

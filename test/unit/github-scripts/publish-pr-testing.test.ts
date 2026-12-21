@@ -3,7 +3,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 
-import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import type * as PublishPrTesting from '../../../workflow-scripts-src/publish-pr-testing.js';
 
@@ -233,10 +233,11 @@ describe('createOperations on a real repository', () => {
     let root: string;
     let remoteDir: string;
     let workDir: string;
-    const gitIn = (cwd: string, ...args: string[]) =>
+    const gitIn = (cwd: string, args: string[], input?: string) =>
         execFileSync('git', args, {
             cwd,
             encoding: 'utf8',
+            input,
             env: {
                 ...process.env,
                 GIT_AUTHOR_NAME: 'Test',
@@ -245,18 +246,67 @@ describe('createOperations on a real repository', () => {
                 GIT_COMMITTER_EMAIL: 'test@example.com',
             },
         }).trim();
-    const git = (...args: string[]) => gitIn(workDir, ...args);
+    const git = (...args: string[]) => gitIn(workDir, args);
+    const remoteGit = (...args: string[]) => gitIn(remoteDir, args);
+    const tryRemoteGit = (...args: string[]) => {
+        try {
+            return remoteGit(...args);
+        } catch {
+            return undefined;
+        }
+    };
+
+    type Request = { method: string; endpoint: string; body: Record<string, unknown> };
+    let requests: Request[];
+    const json = (status: number, body: unknown) => new Response(JSON.stringify(body), { status });
+
+    /** GitHub's Git database API, as far as publishing uses it, writing to the bare remote. */
+    const fakeGitHub = async (url: string, init: RequestInit) => {
+        const endpoint = url.replace('https://api.example.com/repos/org/repo/git/', '');
+        const body = JSON.parse(init.body as string) as Record<string, unknown>;
+        requests.push({ method: init.method!, endpoint, body });
+        if (init.method === 'POST' && endpoint === 'trees') {
+            const entries = body.tree as { mode: string; type: string; sha: string; path: string }[];
+            const input = entries.map((e) => `${e.mode} ${e.type} ${e.sha}\t${e.path}\n`).join('');
+            return json(201, { sha: gitIn(remoteDir, ['mktree'], input) });
+        }
+        if (init.method === 'POST' && endpoint === 'commits') {
+            const parents = (body.parents as string[]).flatMap((parent) => ['-p', parent]);
+            return json(201, {
+                sha: remoteGit('commit-tree', body.tree as string, ...parents, '-m', body.message as string),
+            });
+        }
+        if (init.method === 'POST' && endpoint === 'refs') {
+            if (tryRemoteGit('rev-parse', '--verify', body.ref as string)) {
+                return json(422, { message: 'Reference already exists' });
+            }
+            remoteGit('update-ref', body.ref as string, body.sha as string);
+            return json(201, { ref: body.ref });
+        }
+        if (init.method === 'PATCH' && endpoint.startsWith('refs/')) {
+            const ref = endpoint;
+            const tip = tryRemoteGit('rev-parse', '--verify', ref);
+            if (!tip) return json(422, { message: 'Reference does not exist' });
+            if (tryRemoteGit('merge-base', '--is-ancestor', tip, body.sha as string) === undefined) {
+                return json(422, { message: 'Update is not a fast forward' });
+            }
+            remoteGit('update-ref', ref, body.sha as string);
+            return json(200, { ref });
+        }
+        return json(404, { message: 'Not Found' });
+    };
 
     beforeAll(() => {
         root = fs.mkdtempSync(path.join(os.tmpdir(), 'apify-publish-pr-testing-'));
         remoteDir = path.join(root, 'remote.git');
         workDir = path.join(root, 'work');
-        gitIn(root, 'init', '-q', '--bare', remoteDir);
-        gitIn(root, 'init', '-q', '-b', 'main', workDir);
+        gitIn(root, ['init', '-q', '--bare', remoteDir]);
+        gitIn(root, ['init', '-q', '-b', 'main', workDir]);
         fs.mkdirSync(path.join(workDir, '.github/workflows'), { recursive: true });
         fs.mkdirSync(path.join(workDir, 'src'));
         fs.writeFileSync(path.join(workDir, '.github/workflows/ci.yaml'), 'on: push\n');
         fs.writeFileSync(path.join(workDir, 'src/main.ts'), 'export {};\n');
+        fs.writeFileSync(path.join(workDir, 'README with spaces.md'), '# Readme\n');
         git('add', '.');
         git('commit', '-q', '-m', 'init');
         git('remote', 'add', 'origin', remoteDir);
@@ -264,13 +314,25 @@ describe('createOperations on a real repository', () => {
         process.chdir(workDir);
     });
 
+    beforeEach(() => {
+        requests = [];
+        vi.stubGlobal('fetch', vi.fn(fakeGitHub));
+    });
+
+    afterEach(() => {
+        vi.unstubAllGlobals();
+    });
+
     afterAll(() => {
         process.chdir(originalCwd);
         fs.rmSync(root, { recursive: true, force: true });
     });
 
-    it('publishes the code without .github, and refuses to overwrite a tip that moved', async () => {
-        const ops = createOperations({});
+    const createOps = () =>
+        createOperations({ apiUrl: 'https://api.example.com', repository: 'org/repo', token: 'token' });
+
+    it('publishes the code without .github through the API, and refuses to overwrite a tip that moved', async () => {
+        const ops = createOps();
         await expect(ops.fetchTip()).resolves.toBeUndefined();
 
         const first = await ops.createCommit(
@@ -282,19 +344,38 @@ describe('createOperations on a real repository', () => {
                 run: OWN_RUN,
             }),
         );
+        // GitHub signs a commit made through the API only when the request names no author or committer
+        const commitRequest = requests.find((request) => request.endpoint === 'commits')!;
+        expect(Object.keys(commitRequest.body).sort()).toStrictEqual(['message', 'parents', 'tree']);
+
         await expect(ops.push(first, undefined)).resolves.toBe('pushed');
-        await expect(ops.fetchTip()).resolves.toBe(first);
         expect(git('rev-parse', 'refs/remotes/origin/apify-test-tools/pr-testing')).toBe(first);
-        expect(git('ls-tree', '--name-only', first)).toBe('src');
+        await expect(ops.fetchTip()).resolves.toBe(first);
+        expect(git('ls-tree', '--name-only', first)).toBe('README with spaces.md\nsrc');
+        expect(git('rev-parse', `${first}:src`)).toBe(git('rev-parse', 'HEAD:src'));
         expect(parseRunTrailer(await ops.readMessage(first))).toStrictEqual(OWN_RUN);
 
-        const second = await ops.createCommit(first, 'second');
-        expect(git('rev-parse', `${second}^`)).toBe(first);
-        // Pushing as if the branch were still missing must not overwrite the first push
-        await expect(ops.push(second, undefined)).resolves.toBe('tip-moved');
-        await expect(ops.push(second, 'f'.repeat(40))).resolves.toBe('tip-moved');
-        await expect(ops.fetchTip()).resolves.toBe(first);
-        await expect(ops.push(second, first)).resolves.toBe('pushed');
-        expect(gitIn(remoteDir, 'rev-parse', 'refs/heads/apify-test-tools/pr-testing')).toBe(second);
+        // Creating the branch again must not overwrite the first commit
+        const racer = await ops.createCommit(undefined, 'racer');
+        await expect(ops.push(racer, undefined)).resolves.toBe('tip-moved');
+
+        // Two runs saw the same tip: the first to move the branch wins, the other sees the tip moved
+        const winner = await ops.createCommit(first, 'winner');
+        const loser = await ops.createCommit(first, 'loser');
+        expect(remoteGit('rev-parse', `${winner}^`)).toBe(first);
+        await expect(ops.push(winner, first)).resolves.toBe('pushed');
+        await expect(ops.push(loser, first)).resolves.toBe('tip-moved');
+        expect(remoteGit('rev-parse', 'refs/heads/apify-test-tools/pr-testing')).toBe(winner);
+        await expect(ops.fetchTip()).resolves.toBe(winner);
+    });
+
+    it('names the missing permission when the token may not write', async () => {
+        vi.stubGlobal(
+            'fetch',
+            vi.fn(async () => json(403, { message: 'Resource not accessible by integration' })),
+        );
+        await expect(createOps().createCommit(undefined, 'message')).rejects.toThrow(
+            /HTTP 403\): use-pr-testing-branch needs `contents: write`.*Resource not accessible by integration/,
+        );
     });
 });

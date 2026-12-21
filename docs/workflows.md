@@ -132,8 +132,10 @@ To opt a repository in:
 1. Run [`setup-test-version`](cli.md#setting-up-the-test-version-setup-test-version) once, with tokens that can change
    the Actors. It points `0.99` at `apify-test-tools/pr-testing`, gives it the build tag `pr-testing`, and copies the
    default version's plain env vars. Add the secret env vars it lists in Apify Console.
-2. If a branch ruleset covers every branch (for example, blocking force pushes), exclude `apify-test-tools/pr-testing`
-   from it, or `apify-test-tools/**`.
+2. If a branch ruleset covers every branch and requires pull requests or status checks, exclude
+   `apify-test-tools/pr-testing` from it, or `apify-test-tools/**`. Rules that require signed commits or block force
+   pushes need no change: the run makes the commit through GitHub's API, which signs it, and only moves the branch
+   forward.
 3. Turn the input on, and grant the permissions on the calling job. A reusable workflow can't ask for them itself
    without breaking every caller that doesn't opt in:
 

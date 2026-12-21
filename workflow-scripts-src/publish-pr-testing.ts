@@ -10,13 +10,17 @@
 //
 // The lock is the tip of pr-testing itself. Each commit pushed there names the run attempt that pushed it, and the
 // lock is held while that attempt's step LOCK_STEP_NAME hasn't finished. It's released when that step ends, however
-// it ends, so a cancelled or crashed run never leaves it stuck. Taking it is a compare-and-swap push
-// (--force-with-lease against the tip that was checked), so two runs can't both take it.
+// it ends, so a cancelled or crashed run never leaves it stuck. Taking it is a compare-and-swap: the branch moves only
+// by fast-forward onto a commit whose parent is the tip that was checked, so two runs can't both take it.
 //
-// What's pushed is the PR head's tree without .github (see getPrTestingTree), on top of the previous tip. GitHub
+// What's published is the PR head's tree without .github (see getPrTestingTree), on top of the previous tip. GitHub
 // refuses pushes from the workflow token that change workflow files, and pr-testing jumps between unrelated PRs.
+// The commit is made through GitHub's API rather than pushed, so that GitHub signs it: organizations can require
+// signed commits on every branch, and a commit made with git in CI has no signature. Every object in the tree is
+// already on GitHub, as part of the checked-out commit, so nothing is uploaded.
 //
-// Needs the job's token with `contents: write` (to push) and `actions: read` (to see whether the holder finished).
+// Needs the job's token with `contents: write` (to make the commit and move the branch) and `actions: read` (to see
+// whether the holder finished).
 
 import process from 'node:process';
 import { pathToFileURL } from 'node:url';
@@ -33,13 +37,6 @@ const POLL_INTERVAL_MS = 1000;
 // How often a waiting run says it's still waiting
 const LOG_INTERVAL_MS = 60_000;
 const TIMEOUT_MS = 60 * 60_000;
-
-const BOT_IDENTITY = {
-    GIT_AUTHOR_NAME: 'github-actions[bot]',
-    GIT_AUTHOR_EMAIL: '41898282+github-actions[bot]@users.noreply.github.com',
-    GIT_COMMITTER_NAME: 'github-actions[bot]',
-    GIT_COMMITTER_EMAIL: '41898282+github-actions[bot]@users.noreply.github.com',
-};
 
 export type RunAttempt = { runId: string; attempt: string };
 
@@ -95,9 +92,9 @@ export interface PublishOperations {
      * for the same page, so an unchanged list costs no rate limit: GitHub answers 304 Not Modified, which doesn't count.
      */
     listJobs(run: RunAttempt): Promise<Job[] | undefined>;
-    /** Makes the commit to push: the PR code on top of parent, or a root commit without one. */
+    /** Makes the commit to publish, on GitHub: the PR code on top of parent, or a root commit without one. */
     createCommit(parent: string | undefined, message: string): Promise<string>;
-    /** Pushes commit to pr-testing if its tip is still expectedTip (undefined: still missing). */
+    /** Moves pr-testing to commit if its tip is still expectedTip (undefined: still missing), then fetches it. */
     push(commit: string, expectedTip: string | undefined): Promise<'pushed' | 'tip-moved'>;
     sleep(ms: number): Promise<void>;
     now(): number;
@@ -159,6 +156,21 @@ const PERMISSION_HINT =
     'use-pr-testing-branch needs `contents: write` and `actions: read` in the `permissions` of the job that ' +
     'calls the workflow';
 
+type TreeEntry = { mode: string; type: string; sha: string; path: string };
+
+/** The entries at the top of a tree, as GitHub's create-a-tree endpoint takes them. */
+const readTopLevelEntries = async (tree: string): Promise<TreeEntry[]> => {
+    const output = await runGitCommand(['ls-tree', '-z', tree], { operation: `list the tree ${tree}` });
+    return output
+        .split('\0')
+        .filter(Boolean)
+        .map((line) => {
+            const [info, ...pathParts] = line.split('\t');
+            const [mode, type, sha] = info.split(' ');
+            return { mode, type, sha, path: pathParts.join('\t') };
+        });
+};
+
 /**
  * The git and GitHub API side of publishWithLock. authHeader is the HTTP Authorization header git sends to
  * serverUrl, passed through the environment so it never shows in a command line or in .git/config; leave it out
@@ -190,6 +202,33 @@ export const createOperations = ({
                   GIT_CONFIG_VALUE_0: `AUTHORIZATION: ${authHeader}`,
               }
             : {};
+    const apiHeaders = {
+        Accept: 'application/vnd.github+json',
+        Authorization: `Bearer ${token}`,
+        'X-GitHub-Api-Version': '2022-11-28',
+    };
+
+    /** Sends a write to the repository's Git database API, and returns the status and the parsed body. */
+    const writeGitData = async (method: 'POST' | 'PATCH', endpoint: string, body: unknown, operation: string) => {
+        const response = await fetch(`${apiUrl}/repos/${repository}/git/${endpoint}`, {
+            method,
+            headers: { ...apiHeaders, 'Content-Type': 'application/json' },
+            body: JSON.stringify(body),
+        });
+        const text = await response.text();
+        let parsed: { sha?: string; message?: string } = {};
+        try {
+            parsed = JSON.parse(text) as typeof parsed;
+        } catch {
+            // Not JSON: the error below quotes the text
+        }
+        if (response.status === 401 || response.status === 403 || response.status === 404) {
+            throw new Error(
+                `Can't ${operation} (HTTP ${response.status}): ${PERMISSION_HINT}. ${parsed.message ?? text}`,
+            );
+        }
+        return { status: response.status, ok: response.ok, sha: parsed.sha, message: parsed.message ?? text };
+    };
 
     return {
         fetchTip: async () => {
@@ -213,12 +252,7 @@ export const createOperations = ({
                 const url = `${apiUrl}/repos/${repository}/actions/runs/${runId}/attempts/${attempt}/jobs?per_page=100&page=${page}`;
                 const cached = jobPages.get(url);
                 const response = await fetch(url, {
-                    headers: {
-                        Accept: 'application/vnd.github+json',
-                        Authorization: `Bearer ${token}`,
-                        'X-GitHub-Api-Version': '2022-11-28',
-                        ...(cached && { 'If-None-Match': cached.etag }),
-                    },
+                    headers: { ...apiHeaders, ...(cached && { 'If-None-Match': cached.etag }) },
                 });
                 let body: { jobs: Job[]; total_count: number };
                 if (response.status === 304 && cached) {
@@ -241,36 +275,58 @@ export const createOperations = ({
         },
         createCommit: async (parent, message) => {
             const tree = await getPrTestingTree('HEAD');
-            const parentArgs = parent === undefined ? [] : ['-p', parent];
-            return runGitCommand(['commit-tree', tree, ...parentArgs, '-m', message], {
-                env: BOT_IDENTITY,
-                operation: `make the ${PR_TESTING_BRANCH} commit`,
-            });
+            // The top-level entries are enough: GitHub has every subtree and file they point to
+            const created = await writeGitData(
+                'POST',
+                'trees',
+                { tree: await readTopLevelEntries(tree) },
+                `make the ${PR_TESTING_BRANCH} tree`,
+            );
+            if (!created.ok) throw new Error(`Can't make the ${PR_TESTING_BRANCH} tree: ${created.message}`);
+            // `build --source-branch` checks that the branch holds exactly this tree
+            if (created.sha !== tree) {
+                throw new Error(`GitHub made the ${PR_TESTING_BRANCH} tree ${created.sha}, expected ${tree}`);
+            }
+            // No author or committer: GitHub then makes the commit as the token's bot and signs it
+            const commit = await writeGitData(
+                'POST',
+                'commits',
+                { message, tree, parents: parent === undefined ? [] : [parent] },
+                `make the ${PR_TESTING_BRANCH} commit`,
+            );
+            if (!commit.ok || !commit.sha) {
+                throw new Error(`Can't make the ${PR_TESTING_BRANCH} commit: ${commit.message}`);
+            }
+            return commit.sha;
         },
         push: async (commit, expectedTip) => {
-            try {
-                await runGitCommand(
-                    [
-                        'push',
-                        '--no-verify',
-                        `--force-with-lease=refs/heads/${PR_TESTING_BRANCH}:${expectedTip ?? ''}`,
-                        remote,
-                        `${commit}:refs/heads/${PR_TESTING_BRANCH}`,
-                    ],
-                    { env: authEnv, operation: `push to ${PR_TESTING_BRANCH}` },
-                );
-            } catch (error) {
-                if (error instanceof GitCommandError) {
-                    if (/stale info|\[rejected\]|fetch first|non-fast-forward/i.test(error.gitError)) {
-                        return 'tip-moved';
-                    }
-                    if (/\b403\b|permission|denied/i.test(error.gitError)) {
-                        throw new Error(`Can't push to ${PR_TESTING_BRANCH}: ${PERMISSION_HINT}. ${error.gitError}`);
-                    }
+            // Creating a branch fails if it exists, and an update without force only fast-forwards: commit's parent
+            // is expectedTip, so the update fails if the tip moved
+            const result =
+                expectedTip === undefined
+                    ? await writeGitData(
+                          'POST',
+                          'refs',
+                          { ref: `refs/heads/${PR_TESTING_BRANCH}`, sha: commit },
+                          `create ${PR_TESTING_BRANCH}`,
+                      )
+                    : await writeGitData(
+                          'PATCH',
+                          `refs/heads/${PR_TESTING_BRANCH}`,
+                          { sha: commit, force: false },
+                          `update ${PR_TESTING_BRANCH}`,
+                      );
+            if (!result.ok) {
+                if (result.status === 422 && /already exists|not a fast.forward|does not exist/i.test(result.message)) {
+                    return 'tip-moved';
                 }
-                throw error;
+                throw new Error(`Can't move ${PR_TESTING_BRANCH} to ${commit}: ${result.message}`);
             }
             // `build --source-branch` compares the checked-out code with this ref
+            await runGitCommand(['fetch', '--no-tags', remote, commit], {
+                env: authEnv,
+                operation: `fetch ${commit} from ${PR_TESTING_BRANCH}`,
+            });
             await runGitCommand(['update-ref', remoteRef, commit]);
             return 'pushed';
         },

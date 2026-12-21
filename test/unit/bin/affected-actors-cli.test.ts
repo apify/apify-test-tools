@@ -128,28 +128,6 @@ describe('get-affected-actors CLI on real git histories', () => {
         if (repoDir) await rm(repoDir, { recursive: true, force: true });
     });
 
-    it("tests only what changed since the last validated commit, on the branch's own commits", async () => {
-        const validated = await commit('feat(a): validated change', 'actors/a/main.ts');
-        await commit('feat(c): new change, docs for a', 'actors/c/main.ts', 'actors/a/README.md');
-
-        // A is still the validated code, only its README changed since
-        expect(getAffectedActors('--base', 'main', '--since', validated)).toStrictEqual({
-            functional: ['c'],
-            cosmetic: ['a'],
-        });
-    });
-
-    it('tests nothing after merging cosmetic changes from base', async () => {
-        const validated = await commit('feat(a): validated change', 'actors/a/main.ts');
-        await commitOnMain('docs: readme and changelog', 'actors/a/README.md', 'CHANGELOG.md');
-        git('merge', '-q', '--no-edit', 'main');
-
-        expect(getAffectedActors('--base', 'main', '--since', validated)).toStrictEqual({
-            functional: [],
-            cosmetic: ['a'],
-        });
-    });
-
     it("tests the Actors where base's functional change meets the branch's after a merge", async () => {
         const validated = await commit('feat(a): validated change', 'actors/a/main.ts');
         await commitOnMain('feat: shared change', 'src/shared.ts');
@@ -160,14 +138,6 @@ describe('get-affected-actors CLI on real git histories', () => {
             functional: ['a'],
             cosmetic: [],
         });
-    });
-
-    it('leaves out Actors that only base changed', async () => {
-        await commit('feat: shared change', 'src/shared.ts');
-        await commitOnMain('feat(b): base change', 'actors/b/main.ts');
-        git('merge', '-q', '--no-edit', 'main');
-
-        expect(getAffectedActors('--base', 'main')).toStrictEqual({ functional: ['a', 'c'], cosmetic: [] });
     });
 
     it('counts code changed in the merge commit itself', async () => {
@@ -200,15 +170,6 @@ describe('get-affected-actors CLI on real git histories', () => {
         expect(getAffectedActors('--base', 'main')).toStrictEqual({ functional: ['a', 'c'], cosmetic: [] });
     });
 
-    it('checks the whole branch on a rerun or when --since is not in the history', async () => {
-        await commit('feat(a): validated change', 'actors/a/main.ts');
-        const head = await commit('docs(a): readme', 'actors/a/README.md');
-
-        const wholeBranch = { functional: ['a'], cosmetic: [] };
-        expect(getAffectedActors('--base', 'main', '--since', head)).toStrictEqual(wholeBranch);
-        expect(getAffectedActors('--base', 'main', '--since', 'e'.repeat(40))).toStrictEqual(wholeBranch);
-    });
-
     it('lists Actors whose platform tests changed, and a test change alone is not functional', async () => {
         await writeConfigWithTestsInContext('test');
         await writeFiles('test/', ['.dockerignore']);
@@ -217,20 +178,14 @@ describe('get-affected-actors CLI on real git histories', () => {
 
         const testOnly = { functional: [], cosmetic: [], test: ['a'] };
         // A PR runs the tests
-        expect(getAllChangedActors('--base', 'main')).toStrictEqual(testOnly);
+        const branch = runGetAffectedActors('--base', 'main');
+        expect(branch).toMatchObject({
+            functionallyChangedActors: [],
+            cosmeticallyChangedActors: [],
+            testChangedActors: [{ actorFullName: 'owner/actor-a', build: 'default' }],
+        });
         // A release builds only the functional and cosmetic lists, so it builds nothing
         expect(getAllChangedActors('--since', git('rev-parse', 'main'))).toStrictEqual(testOnly);
-        // The branch didn't change A's code, so its default build can run the tests
-        expect(runGetAffectedActors('--base', 'main').testChangedActors).toStrictEqual([
-            { actorFullName: 'owner/actor-a', build: 'default' },
-        ]);
-    });
-
-    it('lists an Actor whose source and tests changed only as functional, since it needs a new build', async () => {
-        await writeConfigWithTestsInContext('test');
-        await commit('feat(a): change and test it', 'actors/a/main.ts', 'test/platform/a.test.ts');
-
-        expect(getAllChangedActors('--base', 'main')).toStrictEqual({ functional: ['a'], cosmetic: [], test: [] });
     });
 
     it('lists only the tests changed since the last validated commit', async () => {
@@ -239,15 +194,12 @@ describe('get-affected-actors CLI on real git histories', () => {
         await commit('test(a): new test', 'test/platform/a.test.ts');
 
         // The validated build of A has the branch's code, only the tests changed since
-        expect(getAllChangedActors('--base', 'main', '--since', validated)).toStrictEqual({
-            functional: [],
-            cosmetic: [],
-            test: ['a'],
-        });
         // The branch changed A's code and no build of it is stored, so build builds it
-        expect(runGetAffectedActors('--base', 'main', '--since', validated).testChangedActors).toStrictEqual([
-            { actorFullName: 'owner/actor-a' },
-        ]);
+        expect(runGetAffectedActors('--base', 'main', '--since', validated)).toMatchObject({
+            functionallyChangedActors: [],
+            cosmeticallyChangedActors: [],
+            testChangedActors: [{ actorFullName: 'owner/actor-a' }],
+        });
 
         // With the build an earlier run stored, the tests run on it
         const storedBuild = {

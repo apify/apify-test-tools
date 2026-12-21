@@ -4,7 +4,13 @@ import path from 'node:path';
 
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 
-import { assertSupportedLib, findInstalledLibs, isOlderVersion } from '../../../bin/lib-compat.js';
+import {
+    assertSupportedLib,
+    findInstalledLibs,
+    installedLibsHaveFeature,
+    isOlderVersion,
+    LIB_WAITS_FOR_BUILDS_FEATURE,
+} from '../../../bin/lib-compat.js';
 
 describe('isOlderVersion', () => {
     it.each([
@@ -71,5 +77,41 @@ describe('assertSupportedLib', () => {
 
     it('passes where the lib is not installed, e.g. when the tests import it by path', async () => {
         await expect(assertSupportedLib(os.tmpdir())).resolves.toBeUndefined();
+    });
+});
+
+describe('installedLibsHaveFeature', () => {
+    let dir: string;
+    const install = async (name: string, packageJson: object) => {
+        await mkdir(path.join(dir, 'node_modules', name), { recursive: true });
+        await writeFile(path.join(dir, 'node_modules', name, 'package.json'), JSON.stringify(packageJson));
+    };
+    const withFeature = { version: '1.1.0', 'apify-test-tools': { libFeatures: [LIB_WAITS_FOR_BUILDS_FEATURE] } };
+
+    beforeAll(async () => {
+        dir = await mkdtemp(path.join(os.tmpdir(), 'apify-lib-features-'));
+    });
+
+    afterAll(async () => {
+        if (dir) await rm(dir, { recursive: true, force: true });
+    });
+
+    it('is false without an installed lib, since one imported by path can be anything', async () => {
+        await expect(installedLibsHaveFeature(dir, LIB_WAITS_FOR_BUILDS_FEATURE)).resolves.toBe(false);
+    });
+
+    it('is true when the installed lib lists the feature', async () => {
+        await install('@apify/test-tools', withFeature);
+        await expect(installedLibsHaveFeature(dir, LIB_WAITS_FOR_BUILDS_FEATURE)).resolves.toBe(true);
+    });
+
+    it('is false when another installed lib lacks it', async () => {
+        await install('apify-test-tools', { version: '1.0.1' });
+        await expect(installedLibsHaveFeature(dir, LIB_WAITS_FOR_BUILDS_FEATURE)).resolves.toBe(false);
+    });
+
+    it('is listed by this package, so the lib released with this CLI has it', async () => {
+        const { default: packageJson } = await import('../../../package.json', { with: { type: 'json' } });
+        expect(packageJson['apify-test-tools'].libFeatures).toContain(LIB_WAITS_FOR_BUILDS_FEATURE);
     });
 });

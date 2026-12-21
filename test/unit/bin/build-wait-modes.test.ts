@@ -1,8 +1,13 @@
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { mkdtemp, readdir, readFile, rm } from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
+
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { type ApifyBuilder, waitAndSummarizeBuilds } from '../../../bin/build.js';
 import * as BuildProgress from '../../../bin/build-progress.js';
-import { waitForUnfinishedBuilds } from '../../../bin/run-tests.js';
+import { logger } from '../../../bin/logger.js';
+import { waitForUnfinishedBuilds, watchUnfinishedBuilds } from '../../../bin/run-tests.js';
 
 vi.mock('../../../bin/build-progress.js', async (importOriginal) => {
     const actual = await importOriginal<typeof BuildProgress>();
@@ -94,5 +99,62 @@ describe('waitForUnfinishedBuilds', () => {
                 [TOKEN_VAR]: 'token',
             }),
         ).rejects.toThrow('ended with status FAILED');
+    });
+});
+
+describe('watchUnfinishedBuilds', () => {
+    const TOKEN_VAR = 'APIFY_TEST_TOKEN';
+    let statusDir: string;
+    const readStatus = async (buildId: string) =>
+        JSON.parse(await readFile(path.join(statusDir, `${buildId}.json`), 'utf8'));
+
+    beforeEach(async () => {
+        statusDir = await mkdtemp(path.join(os.tmpdir(), 'watch-builds-'));
+        vi.spyOn(logger, 'error').mockImplementation(() => undefined);
+        return async () => rm(statusDir, { recursive: true, force: true });
+    });
+
+    it('writes a result for each unfinished build, for the tests waiting on it', async () => {
+        vi.mocked(BuildProgress.waitForBuildToSucceed)
+            .mockResolvedValueOnce(undefined)
+            .mockRejectedValueOnce(
+                new BuildProgress.BuildDidNotSucceedError('[owner/b]: ended with status FAILED.', 'FAILED'),
+            );
+        const errors = await watchUnfinishedBuilds(
+            [
+                { ...BUILD, finished: false, testTokenEnvVar: TOKEN_VAR },
+                {
+                    actorFullName: 'owner/b',
+                    buildId: 'build-2',
+                    buildNumber: '0.99.2',
+                    finished: false,
+                    testTokenEnvVar: TOKEN_VAR,
+                },
+                { actorFullName: 'owner/done', buildId: 'build-3', buildNumber: '0.99.3', testTokenEnvVar: TOKEN_VAR },
+            ],
+            statusDir,
+            { [TOKEN_VAR]: 'token' },
+        );
+        expect(errors).toStrictEqual(['[owner/b]: ended with status FAILED.']);
+        await expect(readStatus('build-1')).resolves.toStrictEqual({ status: 'SUCCEEDED' });
+        await expect(readStatus('build-2')).resolves.toStrictEqual({
+            status: 'FAILED',
+            message: 'its build log is in the output of `test`',
+        });
+        // Only the results, no leftover temporary files, and nothing for a build that had finished
+        expect((await readdir(statusDir)).sort()).toStrictEqual(['build-1.json', 'build-2.json']);
+    });
+
+    it('tells the tests why it could not wait', async () => {
+        const errors = await watchUnfinishedBuilds(
+            [{ ...BUILD, finished: false, testTokenEnvVar: TOKEN_VAR }],
+            statusDir,
+            {},
+        );
+        expect(errors).toHaveLength(1);
+        await expect(readStatus('build-1')).resolves.toMatchObject({
+            status: 'NOT-FOUND',
+            message: expect.stringContaining('the Actor has no test token set'),
+        });
     });
 });

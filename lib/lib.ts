@@ -16,6 +16,7 @@ import { extendExpect } from './extend-expect.js';
 import { RunTestResult } from './run-test-result.js';
 import type { ActorBuild, ActorTestOptions, RunOptions } from './types.js';
 import { getActorPrefilledInput, sleep } from './utils.js';
+import { BUILD_WAIT_TIMEOUT_MS, createBuildWaiter, withTimeout } from './wait-for-build.js';
 
 const ACTOR_BUILDS = 'ACTOR_BUILDS';
 let actorBuilds: ActorBuild[] = [];
@@ -61,6 +62,8 @@ const clientWithToken = (token: string): ApifyClient => {
     return apifyClients.get(token)!;
 };
 
+const waitForActorBuild = createBuildWaiter(getApifyClient);
+
 const DEFAULT_TEST_OPTIONS: ActorTestOptions = {
     // we want to run tests concurrently
     concurrent: true,
@@ -99,8 +102,20 @@ const defineActorTest = (
     }
     const options = { ...DEFAULT_TEST_OPTIONS, ...testOptions };
     const name = `${actorFullName}: ${testName}`;
-    vitestTest.runIf(config.has(actorFullName))(name, options, async (context) => {
-        await body({ ...context, expect: extendExpect(context.expect) }, name);
+    const actorBuild = config.get(actorFullName);
+    // A build `test` passed on unfinished: the test waits for it, and its own timeout starts only once it succeeded,
+    // so the time limits of the Actor run still fit in it. Vitest's timeout leaves room for the wait.
+    const unfinishedBuild = actorBuild?.finished === false && actorBuild.buildId ? actorBuild : undefined;
+    const vitestOptions =
+        unfinishedBuild && options.timeout ? { ...options, timeout: options.timeout + BUILD_WAIT_TIMEOUT_MS } : options;
+    vitestTest.runIf(config.has(actorFullName))(name, vitestOptions, async (context) => {
+        const run = async () => body({ ...context, expect: extendExpect(context.expect) }, name);
+        if (!unfinishedBuild) {
+            await run();
+            return;
+        }
+        await waitForActorBuild({ ...unfinishedBuild, buildId: unfinishedBuild.buildId! });
+        await withTimeout(run(), options.timeout ?? 0);
     });
 };
 

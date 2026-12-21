@@ -151,7 +151,7 @@ held = any job that is not completed and has that step with status != completed
 
 1. `git fetch origin apify-test-tools/pr-testing`, then read `Run:` from the tip. A missing trailer means free, for example on the commit `setup-test-version` created.
 2. If the lock is held, check the holder's jobs again every second until it's free, then go to 3. The tip can't move while the lock is held, so there's no need to fetch it again. After 60 min, give up with an error that names the holder's run URL.
-3. If it's free, push with `git push --force-with-lease=apify-test-tools/pr-testing:<tip seen in 1> origin <new>:apify-test-tools/pr-testing`. This is an atomic compare-and-swap: if another run pushed first, the push is rejected and the loop goes back to 1.
+3. If it's free, make the new commit on top of the tip seen in 1 and move the branch to it with a fast-forward-only update, `PATCH /repos/{owner}/{repo}/git/refs/heads/apify-test-tools/pr-testing` with `force: false` (or create the branch with `POST .../git/refs`, which fails if it exists). This is an atomic compare-and-swap: if another run moved the tip first, the new commit no longer fast-forwards it, GitHub rejects the update, and the loop goes back to 1. See section 3 for why the commit is made through the API rather than pushed.
 
 **To release, do nothing.** The lock is free as soon as the holder's Build step finishes: succeeded, failed, skipped or cancelled. A killed runner or a cancelled run ends its job too. So there's:
 
@@ -181,15 +181,19 @@ Any pair of PRs whose `.github/workflows` differ would hit this, so it would com
 
 The fix: the commit pushed to `apify-test-tools/pr-testing` is the PR head's tree with `.github/` removed, and its parent is the previous `apify-test-tools/pr-testing` tip. The workflow files on `apify-test-tools/pr-testing` then never change, so the refusal can't happen. Actor builds don't read `.github/`.
 
+The commit is made through GitHub's Git database API, not pushed, because organizations can require signed commits on every branch: apify-store has a ruleset that does, with no bypass, and a commit made with `git` in CI has no signature. GitHub signs a commit made through the API with `GITHUB_TOKEN` when the request names no author, committer or signature, so the commit is the github-actions bot's and verified. The tree is computed locally, and only its top-level entries are sent: every subtree and file they point to is already on GitHub, as part of the checked-out commit.
+
 ```bash
 export GIT_INDEX_FILE="$RUNNER_TEMP/pr-testing.index"
 git read-tree HEAD
 git rm -r -q --cached --ignore-unmatch .github
 tree=$(git write-tree)
-commit=$(git commit-tree "$tree" -p "$prev_tip" -m "$message")   # message as in 2
+# POST /repos/{owner}/{repo}/git/trees   {"tree": <the entries of `git ls-tree $tree`>}   -> must return $tree
+# POST /repos/{owner}/{repo}/git/commits {"message": ..., "tree": $tree, "parents": [$prev_tip]}   # message as in 2
+# then the ref update of section 2, and `git fetch origin <commit>` for `build --source-branch`
 ```
 
-Pushes made with `GITHUB_TOKEN` don't trigger `on: push` workflows, so `apify-test-tools/pr-testing` doesn't run anything by itself.
+Changes made with `GITHUB_TOKEN` don't trigger `on: push` workflows, so `apify-test-tools/pr-testing` doesn't run anything by itself.
 
 ## 4. One-off setup: `apify-test-tools setup-test-version`
 

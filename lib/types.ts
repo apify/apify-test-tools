@@ -1,4 +1,4 @@
-import type { ActorCallOptions } from 'apify-client';
+import type { ActorCallOptions, TaskCallOptions } from 'apify-client';
 import type { Assertion, TestOptions } from 'vitest';
 
 /** An Actor the CLI lists in `ACTOR_BUILDS`, with the build to test or, without one, on its default build */
@@ -28,6 +28,14 @@ export type RunOptions<T> = {
      *
      * This is usefull for testing your tests on existing runs
      */
+    runId?: string;
+};
+
+export type RunTaskOptions<T = unknown> = {
+    /** Each supplied top-level key replaces its saved value in full. */
+    input?: T extends object ? Partial<T> : Record<string, unknown>;
+    options?: Omit<TaskCallOptions, 'build'>;
+    /** Reuse an existing run without starting the Task. All other options are ignored. */
     runId?: string;
 };
 

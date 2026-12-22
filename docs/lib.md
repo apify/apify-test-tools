@@ -61,6 +61,7 @@ string, such as an Actor ID, throws, so the test file fails to load instead of t
 `fn` gets the Vitest test context with:
 
 - `expect`, extended with the [custom matchers](#custom-matchers).
+- `runTask`, which runs a [saved Task](#runtasktaskid-options) for this Actor.
 - `run`, which runs the Actor, see [`run(options)`](#runoptions).
 - `apifyClient`, an `ApifyClient` with the Actor's test token, e.g. to read storages the run left elsewhere. Use it
   rather than a client of your own, whose token may not see the runs.
@@ -148,6 +149,26 @@ testActor('john.doe/my-actor', 'validate existing run', async ({ expect, run }) 
     await expect(runResult).toFinishWith({ datasetItemCount: 100 });
 });
 ```
+
+### `runTask(taskId, options?)`
+
+The test token must have access to the Task. Before starting it, `runTask` checks that the Task belongs to the
+Actor under test. The test's `buildNumber` overrides the Task's saved build for this run only. Without a build
+number, the Task keeps its saved build setting.
+
+```ts
+testActor('myteam/web-scraper', 'scrapes a smaller sample', async ({ runTask, expect }) => {
+    const result = await runTask('myTaskId', { input: { maxPagesPerCrawl: 5 } });
+    await expect(result).toFinishWith({ datasetItemCount: { min: 1 } });
+});
+```
+
+Each top-level key in `input` replaces its entire saved value, including objects and arrays. Omitted keys keep
+their saved values. Pass Task call options such as `memory` or `timeout` under `options`. The timeout defaults
+to the Task timeout or the Actor default, capped at 59 minutes.
+
+Like `run`, this returns a [`RunTestResult`](#runtestresult). Passing `runId` reuses an existing run and skips
+Actor and Task lookup.
 
 ## `testServerInterfaceActor(actorFullName, testName, fn, options?)`
 

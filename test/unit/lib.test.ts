@@ -7,11 +7,11 @@ import { DEFAULT_TEST_ACTOR_TIMEOUT_SECS } from '../../lib/consts.js';
 import { _private } from '../../lib/lib.js';
 import * as UtilsModule from '../../lib/utils.js';
 
-const { createStartRunFn } = _private;
+const { createTestRunners } = _private;
 
-describe('createStartRunFn()', () => {
+describe('createTestRunners()', () => {
     const actorCallMock = vi.fn(async () => Promise.resolve({ id: 'fake-run-id' } as ActorRun));
-    const testContext = { task: {}, annotate: vi.fn() as TestContext['annotate'] } as TestContext;
+    const testContext = { task: { meta: {} }, annotate: vi.fn() as TestContext['annotate'] } as TestContext;
 
     const runUpdateMock = vi.fn(async () => Promise.resolve({ id: 'fake-run-id' } as ActorRun));
 
@@ -24,6 +24,81 @@ describe('createStartRunFn()', () => {
         } as RunClient);
     });
 
+    describe('runTask', () => {
+        const mockTaskRun = (buildNumber?: string) => {
+            const client = new ApifyClient({ token: 'fake-token' });
+            const actor = client.actor('owner/actor');
+            const task = client.task('task-id');
+            vi.spyOn(client, 'actor').mockReturnValue(actor);
+            vi.spyOn(client, 'task').mockReturnValue(task);
+            vi.spyOn(actor, 'get');
+            vi.mocked(actor.get, { partial: true }).mockResolvedValue({ id: 'actor-id' });
+            vi.spyOn(task, 'get');
+            const getTask = vi.mocked(task.get, { partial: true });
+            getTask.mockResolvedValue({
+                actId: 'actor-id',
+                options: { build: 'saved', timeoutSecs: 60 },
+                input: { filters: { old: true }, limit: 10 },
+            });
+            vi.spyOn(task, 'call');
+            const callTask = vi.mocked(task.call, { partial: true });
+            callTask.mockResolvedValue({ id: 'task-run-id' });
+            const resolveActor = vi.fn(async () => ({
+                actorId: 'owner/actor',
+                build: { actorFullName: 'owner/actor', buildNumber, buildId: 'schema-build-id' },
+            }));
+            const { runTask } = createTestRunners(client, testContext, resolveActor);
+            return { client, getTask, callTask, runTask, resolveActor };
+        };
+
+        it('pins the test build and forwards only the supplied input keys', async () => {
+            const { client, callTask, runTask } = mockTaskRun('1.2.3');
+            const options = { memory: 512, build: 'wrong' };
+            await runTask('task-id', { input: { filters: { replacement: true } }, options });
+            expect(client.task).toHaveBeenCalledWith('task-id');
+            expect(callTask).toHaveBeenCalledWith(
+                { filters: { replacement: true } },
+                { timeout: 60, memory: 512, build: '1.2.3' },
+            );
+            expect(runUpdateMock).toHaveBeenCalledOnce();
+            expect(testContext.annotate).toHaveBeenCalledWith(expect.stringContaining('task-run-id'), 'run_link');
+            expect(UtilsModule.sleep).toHaveBeenCalledOnce();
+        });
+
+        it('keeps the saved build and input when no build number or input is supplied', async () => {
+            const { client, callTask, runTask } = mockTaskRun();
+            const build = vi.spyOn(client, 'build');
+            await runTask('task-id');
+            expect(build).not.toHaveBeenCalled();
+            expect(callTask).toHaveBeenCalledWith(undefined, { timeout: 60, build: undefined });
+        });
+
+        it('refuses to start a Task for another Actor', async () => {
+            const { getTask, callTask, runTask } = mockTaskRun();
+            getTask.mockResolvedValue({ actId: 'other' });
+            await expect(runTask('task-id')).rejects.toThrow('belongs to Actor "other"');
+            expect(callTask).not.toHaveBeenCalled();
+        });
+
+        it('reports an inaccessible Task before attempting to start it', async () => {
+            const { getTask, callTask, runTask } = mockTaskRun();
+            getTask.mockResolvedValue(undefined);
+            await expect(runTask('task-id')).rejects.toThrow('inaccessible');
+            expect(callTask).not.toHaveBeenCalled();
+        });
+
+        it('reuses an existing run without resolving the Actor or Task', async () => {
+            const { client, resolveActor, runTask } = mockTaskRun();
+            const runClient = client.run('existing');
+            runClient.get = vi.fn();
+            vi.mocked(runClient.get, { partial: true }).mockResolvedValue({ id: 'existing' });
+            await runTask('task-id', { runId: 'existing' });
+            expect(runClient.get).toHaveBeenCalledOnce();
+            expect(resolveActor).not.toHaveBeenCalled();
+            expect(client.task).not.toHaveBeenCalled();
+        });
+    });
+
     it('should apply default timeout to actor runs', async () => {
         // Arrange
 
@@ -33,9 +108,9 @@ describe('createStartRunFn()', () => {
         } as ActorClient);
 
         // Act
-        await createStartRunFn(new ApifyClient({ token: 'fake-token' }), testContext, async () => ({
+        await createTestRunners(new ApifyClient({ token: 'fake-token' }), testContext, async () => ({
             actorId: '123',
-        }))({ input: {} });
+        })).run({ input: {} });
 
         // Assert
         expect(actorCallMock).toHaveBeenCalledTimes(1);
@@ -53,9 +128,9 @@ describe('createStartRunFn()', () => {
         } as ActorClient);
 
         // Act
-        await createStartRunFn(new ApifyClient({ token: 'fake-token' }), testContext, async () => ({
+        await createTestRunners(new ApifyClient({ token: 'fake-token' }), testContext, async () => ({
             actorId: '123',
-        }))({ input: {} });
+        })).run({ input: {} });
 
         // Assert
         expect(actorCallMock).toHaveBeenCalledTimes(1);
@@ -64,17 +139,24 @@ describe('createStartRunFn()', () => {
 
     it('should share the run with anyone who has its link', async () => {
         // Arrange
+        const originalMeta = testContext.task.meta;
         vi.spyOn(ApifyClient.prototype, 'actor').mockReturnValue({
             call: actorCallMock as ActorClient['call'],
             get: vi.fn(async () => ({ defaultRunOptions: {} }) as Actor) as ActorClient['get'],
         } as ActorClient);
 
         // Act
-        await createStartRunFn(new ApifyClient({ token: 'fake-token' }), testContext, async () => ({
+        await createTestRunners(new ApifyClient({ token: 'fake-token' }), testContext, async () => ({
             actorId: '123',
-        }))({ input: {} });
+        })).run({ input: {} });
 
         // Assert
+        expect(testContext.task.meta).toBe(originalMeta);
+        expect(originalMeta).toMatchObject({
+            actorFullName: '123',
+            runId: 'fake-run-id',
+            runLink: 'https://console.apify.com/view/runs/fake-run-id',
+        });
         expect(ApifyClient.prototype.run).toHaveBeenCalledWith('fake-run-id');
         expect(runUpdateMock).toHaveBeenCalledWith({ generalAccess: 'ANYONE_WITH_ID_CAN_READ' });
         expect(testContext.annotate).toHaveBeenCalledWith(
@@ -93,9 +175,9 @@ describe('createStartRunFn()', () => {
         const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
 
         // Act
-        const result = createStartRunFn(new ApifyClient({ token: 'fake-token' }), testContext, async () => ({
+        const result = createTestRunners(new ApifyClient({ token: 'fake-token' }), testContext, async () => ({
             actorId: '123',
-        }))({ input: {} });
+        })).run({ input: {} });
 
         // Assert
         await expect(result).resolves.toBeDefined();

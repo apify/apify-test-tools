@@ -9,6 +9,7 @@ export type {
     OpenInterval,
     RunOptions,
     RunStatus,
+    RunTaskOptions,
     ToFinishWithOptions,
 } from './lib/types.js';
 export { buildActor, defineActor, type DefinedActor, type DefineActorOptions } from './lib/ad-hoc-actor.js';

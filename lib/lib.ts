@@ -15,22 +15,24 @@ import {
 import { extendExpect } from './extend-expect.js';
 import { RunTestResult } from './run-test-result.js';
 import type { ActorBuild, ActorTestOptions, RunOptions, RunTaskOptions } from './types.js';
+import { actorBuildsSchema } from './types.js';
 import { getActorPrefilledInput, sleep } from './utils.js';
 
 const ACTOR_BUILDS = 'ACTOR_BUILDS';
-let actorBuilds: ActorBuild[] = [];
-try {
+
+/** Reads the Actors selected for testing from ACTOR_BUILDS, or returns an empty list when unset. */
+export function getAffectedActors(): ActorBuild[] {
     const actorBuildsEnv = process.env[ACTOR_BUILDS];
-    if (actorBuildsEnv) {
-        actorBuilds = JSON.parse(actorBuildsEnv);
-        if (!Array.isArray(actorBuilds)) {
-            throw new Error(`${ACTOR_BUILDS} env variable should contain a JSON array, got ${typeof actorBuilds}`);
-        }
+    if (!actorBuildsEnv) return [];
+
+    try {
+        return actorBuildsSchema.parse(JSON.parse(actorBuildsEnv));
+    } catch (err) {
+        throw new Error(`Failed to parse actor builds: ${err}`);
     }
-} catch (err) {
-    throw new Error(`Failed to parse actor builds: ${err}`);
 }
 
+const actorBuilds = getAffectedActors();
 const config = new Map(actorBuilds.map((build) => [build.actorFullName, build]));
 
 export { ExpectStatic };

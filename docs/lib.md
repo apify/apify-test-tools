@@ -47,6 +47,18 @@ Actor is listed there. [`test`](cli.md#running-tests-test) sets it from its inpu
 `test` fills in `testTokenEnvVar` from the Actor's `testTokenEnvVar` in `apify-test-tools.config.json`. If an entry has
 no `testTokenEnvVar`, or the variable isn't set, that Actor's tests fail. The other Actors' tests still run.
 
+## `getAffectedActors()`
+
+Read the current `ACTOR_BUILDS` value to see which Actors the CLI selected for testing. The result is an empty array
+when the variable is unset or empty. Each entry has an `actorFullName` and may include `buildId`, `buildNumber` and
+`testTokenEnvVar`. Invalid JSON or an invalid entry (such as a name outside the `owner/name` format) throws an error.
+
+```ts
+import { type ActorBuild, getAffectedActors } from '@apify/test-tools';
+
+const actors: ActorBuild[] = getAffectedActors();
+```
+
 ## `describe(name, fn, options?)`
 
 Vitest's `describe`, skipped unless `ACTOR_BUILDS` lists at least one Actor. Its tests run concurrently by default. Use

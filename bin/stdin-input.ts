@@ -2,7 +2,7 @@ import process from 'node:process';
 
 import z, { prettifyError, type ZodType } from 'zod';
 
-import { ACTOR_FULL_NAME_REGEX } from './utils/config/structures/base.js';
+import { testTargetSchema } from '../lib/test-target.js';
 
 export const readStdin = async (): Promise<string> => {
     // Nothing piped in: fail right away instead of waiting for someone to type
@@ -80,13 +80,7 @@ export const parseBuildInput = (raw: string) =>
  * The builds `build` and `build-from-local` print fit, and so does `get-actor-configs`, whose other fields are ignored.
  * A dry-run plan is an object on purpose, so it is rejected here rather than tested as if it were built.
  */
-const testTargetsSchema = z.array(
-    z.object({
-        actorFullName: z.string().regex(ACTOR_FULL_NAME_REGEX, "Expected the Actor's full name, as owner/name"),
-        buildId: z.string().optional(),
-        buildNumber: z.string().optional(),
-    }),
-);
+const testTargetsSchema = z.array(testTargetSchema);
 
 export type TestTarget = z.infer<typeof testTargetsSchema>[number];
 

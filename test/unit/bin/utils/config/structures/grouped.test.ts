@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
+import z from 'zod';
 
-import { parseConfigFile } from '../../../../../../bin/utils/config/parser.js';
+import { ConfigFileSchema, parseConfigFile } from '../../../../../../bin/utils/config/parser.js';
 
 const parseGroupedActors = (body: Record<string, unknown>) => parseConfigFile({ mode: 'grouped', ...body }).actors;
 
@@ -18,6 +19,14 @@ const group = (fields: Record<string, unknown> = {}) => ({
 });
 
 describe('grouped Actor config', () => {
+    it('flags unknown Actor fields in the editor schema', () => {
+        const schema = z.toJSONSchema(ConfigFileSchema, { target: 'draft-07', io: 'input' });
+        expect(schema).toHaveProperty(
+            'properties.groups.additionalProperties.properties.actors.items.additionalProperties',
+            false,
+        );
+    });
+
     it('flattens every group into one list, handing each actor its group’s settings', () => {
         expect(
             parseGroupedActors({
@@ -88,6 +97,7 @@ describe('grouped Actor config', () => {
 
     it.each([
         ['takes the group test token', {}, 'APIFY_TOKEN_TESTER'],
+        ['keeps accepting unknown Actor fields at runtime', { testTokenEnvvar: 'IGNORED' }, 'APIFY_TOKEN_TESTER'],
         [
             "takes the group test token, not the Actor's own build token",
             { buildTokenEnvVar: 'FROM_ACTOR' },

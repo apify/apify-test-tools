@@ -48,7 +48,8 @@
                                     }
                                 }
                             },
-                            "required": ["folder", "actorFullName"]
+                            "required": ["folder", "actorFullName"],
+                            "additionalProperties": false
                         }
                     },
                     "buildTokenEnvVar": {

@@ -24,19 +24,22 @@ export const GroupedConfigSchema = z.object({
             z.object({
                 actors: z
                     .array(
-                        z.object({
-                            folder: z.string(),
-                            actorFullName: z
-                                .string()
-                                .regex(ACTOR_FULL_NAME_REGEX)
-                                // JSON Schema patterns have no flags. Include uppercase ASCII from the runtime /i match.
-                                .meta({ pattern: ACTOR_FULL_NAME_REGEX.source.replace(/a-z(?!A-Z)/g, 'a-zA-Z') }),
-                            // these allow overrides from stuff set at the group level
-                            buildTokenEnvVar: z.string().min(1).optional(),
-                            tokenEnvVar: renamedTokenEnvVar,
-                            testTokenEnvVar: z.string().min(1).optional(),
-                            overrideActorContext: z.array(z.string()).optional(),
-                        }),
+                        z
+                            .object({
+                                folder: z.string(),
+                                actorFullName: z
+                                    .string()
+                                    .regex(ACTOR_FULL_NAME_REGEX)
+                                    // JSON Schema patterns have no flags. Include uppercase ASCII from the runtime /i match.
+                                    .meta({ pattern: ACTOR_FULL_NAME_REGEX.source.replace(/a-z(?!A-Z)/g, 'a-zA-Z') }),
+                                // these allow overrides from stuff set at the group level
+                                buildTokenEnvVar: z.string().min(1).optional(),
+                                tokenEnvVar: renamedTokenEnvVar,
+                                testTokenEnvVar: z.string().min(1).optional(),
+                                overrideActorContext: z.array(z.string()).optional(),
+                            })
+                            // Catch typos in editors while preserving the runtime contract for existing configs.
+                            .meta({ additionalProperties: false }),
                     )
                     .min(1),
                 buildTokenEnvVar: requiredTokenEnvVar('buildTokenEnvVar'),

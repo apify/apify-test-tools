@@ -45,6 +45,8 @@ npm run build
 `tsconfig.json` checks the library, CLI, tests, and workflow helpers without emitting files.
 `npm run build` cleans `dist/` and uses `tsconfig.build.json` to compile only the library and CLI.
 The npm `files` allowlist includes that output, its TypeScript sources for source maps, and consumer docs.
+`npm run bundle` generates all bundles and the published `schema.json`. The pre-commit hook stages it with the bundles, and CI
+checks that the committed file matches the generated output.
 
 For testing purposes, we use `testing-repo-for-github-actions` repo so that we don't mess with the production repos:
 

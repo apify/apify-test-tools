@@ -1,6 +1,6 @@
 import z from 'zod';
 
-import { ACTOR_FULL_NAME_REGEX, CONFIG_FILE_STRATEGY, defineStrategy } from './base.js';
+import { ACTOR_FULL_NAME_REGEX, type ResolvedActorConfig } from './base.js';
 
 // v1 renamed the build token's field so it reads apart from testTokenEnvVar. Without this, zod would drop an Actor's
 // old tokenEnvVar without a word and build it with its group's token.
@@ -17,7 +17,7 @@ const requiredTokenEnvVar = (field: string) =>
         })
         .min(1);
 
-const schema = z.object({
+export const GroupedConfigSchema = z.object({
     groups: z
         .record(
             z.string(),
@@ -26,7 +26,11 @@ const schema = z.object({
                     .array(
                         z.object({
                             folder: z.string(),
-                            actorFullName: z.string().regex(ACTOR_FULL_NAME_REGEX),
+                            actorFullName: z
+                                .string()
+                                .regex(ACTOR_FULL_NAME_REGEX)
+                                // JSON Schema patterns have no flags. Include uppercase ASCII from the runtime /i match.
+                                .meta({ pattern: ACTOR_FULL_NAME_REGEX.source.replace(/a-z(?!A-Z)/g, 'a-zA-Z') }),
                             // these allow overrides from stuff set at the group level
                             buildTokenEnvVar: z.string().min(1).optional(),
                             tokenEnvVar: renamedTokenEnvVar,
@@ -41,14 +45,12 @@ const schema = z.object({
                 overrideActorContext: z.array(z.string()).optional(),
             }),
         )
-        .refine((data) => Object.keys(data).length > 0, 'Invalid input: At least one configuration group is required.'),
+        .refine((data) => Object.keys(data).length > 0, 'Invalid input: At least one configuration group is required.')
+        .meta({ minProperties: 1 }),
 });
 
-type GroupedConfig = z.infer<typeof schema>;
-
-export const GROUPED_PARSER = defineStrategy(CONFIG_FILE_STRATEGY.GROUPED, schema, (body: GroupedConfig) => {
-    const entries = Object.entries(body.groups);
-    return entries.flatMap(([_folder, entry]) =>
+export function resolveGroupedActors({ groups }: z.infer<typeof GroupedConfigSchema>): ResolvedActorConfig[] {
+    return Object.values(groups).flatMap((entry) =>
         entry.actors.map((actor) => ({
             buildTokenEnvVar: entry.buildTokenEnvVar,
             testTokenEnvVar: entry.testTokenEnvVar,
@@ -57,4 +59,4 @@ export const GROUPED_PARSER = defineStrategy(CONFIG_FILE_STRATEGY.GROUPED, schem
             ...actor,
         })),
     );
-});
+}

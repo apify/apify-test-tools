@@ -1,0 +1,83 @@
+{
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "type": "object",
+    "properties": {
+        "$schema": {
+            "type": "string"
+        },
+        "mode": {
+            "type": "string",
+            "enum": ["grouped"]
+        },
+        "groups": {
+            "type": "object",
+            "propertyNames": {
+                "type": "string"
+            },
+            "additionalProperties": {
+                "type": "object",
+                "properties": {
+                    "actors": {
+                        "minItems": 1,
+                        "type": "array",
+                        "items": {
+                            "type": "object",
+                            "properties": {
+                                "folder": {
+                                    "type": "string"
+                                },
+                                "actorFullName": {
+                                    "type": "string",
+                                    "pattern": "^[a-zA-Z0-9_.-]{3,30}\\/([a-zA-Z0-9]|[a-zA-Z0-9][a-zA-Z0-9-]*[a-zA-Z0-9])$"
+                                },
+                                "buildTokenEnvVar": {
+                                    "type": "string",
+                                    "minLength": 1
+                                },
+                                "tokenEnvVar": {
+                                    "not": {}
+                                },
+                                "testTokenEnvVar": {
+                                    "type": "string",
+                                    "minLength": 1
+                                },
+                                "overrideActorContext": {
+                                    "type": "array",
+                                    "items": {
+                                        "type": "string"
+                                    }
+                                }
+                            },
+                            "required": ["folder", "actorFullName"]
+                        }
+                    },
+                    "buildTokenEnvVar": {
+                        "type": "string",
+                        "minLength": 1
+                    },
+                    "tokenEnvVar": {
+                        "not": {}
+                    },
+                    "testTokenEnvVar": {
+                        "type": "string",
+                        "minLength": 1
+                    },
+                    "overrideActorContext": {
+                        "type": "array",
+                        "items": {
+                            "type": "string"
+                        }
+                    }
+                },
+                "required": ["actors", "buildTokenEnvVar", "testTokenEnvVar"]
+            },
+            "minProperties": 1
+        },
+        "platformTestsGlob": {
+            "default": "test/platform/**",
+            "type": "string",
+            "minLength": 1
+        }
+    },
+    "required": ["mode", "groups"]
+}

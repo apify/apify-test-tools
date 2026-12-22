@@ -77,10 +77,9 @@ jobs:
             - name: Build
               run: npm run build
 
-    # The composite action runs the CLI and workflow helper bundles, which the pre-commit hook rebuilds.
-    # This catches commits that skipped the hook, so stale bundles never ship.
+    # Regenerate the workflow bundles and npm config schema to catch stale or missing files.
     cli_bundle:
-        name: CLI and workflow bundles
+        name: CLI and workflow bundles and config schema
         runs-on: ubuntu-latest
         steps:
             - name: Checkout repository
@@ -93,11 +92,12 @@ jobs:
                   cache-dependency-path: 'package-lock.json'
             - name: Install dependencies
               run: npm ci
-            - name: Check the bundle is up to date
+            - name: Check the bundles and schema are up to date
               run: |
                   npm run bundle
-                  if ! git diff --quiet -- .github/cli/ '.github/scripts/*.mjs'; then
-                      echo "::error::A CLI or workflow script bundle is out of date. Run \`npm run bundle\` and commit the result."
+                  if ! git ls-files --error-unmatch -- schema.json > /dev/null ||
+                     ! git diff --quiet -- .github/cli/ '.github/scripts/*.mjs' schema.json; then
+                      echo "::error::A bundle or the config schema is missing or out of date. Run \`npm run bundle\` and commit the generated files."
                       exit 1
                   fi
                   node .github/cli/apify-test-tools.mjs --help > /dev/null

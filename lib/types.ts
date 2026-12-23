@@ -1,14 +1,18 @@
 import type { ActorCallOptions, TaskCallOptions } from 'apify-client';
 import type { Assertion, TestOptions } from 'vitest';
+import z from 'zod';
+
+import { testTargetSchema } from './test-target.js';
+
+export const actorBuildsSchema = z.array(
+    testTargetSchema.extend({
+        /** The env var holding the token the Actor's tests run with */
+        testTokenEnvVar: z.string().optional(),
+    }),
+);
 
 /** An Actor the CLI lists in `ACTOR_BUILDS`, with the build to test or, without one, on its default build */
-export type ActorBuild = {
-    actorFullName: string;
-    buildId?: string;
-    buildNumber?: string;
-    /** The env var holding the token the Actor's tests run with */
-    testTokenEnvVar?: string;
-};
+export type ActorBuild = z.infer<typeof actorBuildsSchema>[number];
 
 export type RunOptions<T> = {
     input?: T;

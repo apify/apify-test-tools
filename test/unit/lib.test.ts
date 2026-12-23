@@ -1,13 +1,49 @@
 import type { Actor, ActorClient, ActorRun, RunClient } from 'apify-client';
 import { ApifyClient } from 'apify-client';
 import type { TestContext } from 'vitest';
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
+import { type ActorBuild, getAffectedActors } from '../../index.js';
 import { DEFAULT_TEST_ACTOR_TIMEOUT_SECS } from '../../lib/consts.js';
 import { _private } from '../../lib/lib.js';
 import * as UtilsModule from '../../lib/utils.js';
 
 const { createTestRunners } = _private;
+
+describe('getAffectedActors()', () => {
+    afterEach(() => {
+        vi.unstubAllEnvs();
+    });
+
+    it.each([undefined, ''])('returns an empty list for ACTOR_BUILDS=%j', (value) => {
+        vi.stubEnv('ACTOR_BUILDS', value);
+        expect(getAffectedActors()).toEqual([]);
+    });
+
+    it('reads default and explicit builds in CLI order', () => {
+        const builds: ActorBuild[] = [
+            { actorFullName: 'owner/default' },
+            { actorFullName: 'owner/pr', buildId: 'abc', buildNumber: '1.2.3', testTokenEnvVar: 'TEST_TOKEN' },
+        ];
+        vi.stubEnv('ACTOR_BUILDS', JSON.stringify(builds));
+        expect(getAffectedActors()).toEqual(builds);
+    });
+
+    it.each([
+        '{',
+        '{}',
+        '[{}]',
+        '[null]',
+        '[{"actorFullName":false}]',
+        '[{"actorFullName":"missing-owner"}]',
+        '[{"actorFullName":"owner/default","buildId":42}]',
+        '[{"actorFullName":"owner/default","buildNumber":42}]',
+        '[{"actorFullName":"owner/default","testTokenEnvVar":false}]',
+    ])('rejects invalid build lists (%s)', (value) => {
+        vi.stubEnv('ACTOR_BUILDS', value);
+        expect(getAffectedActors).toThrow('Failed to parse actor builds');
+    });
+});
 
 describe('createTestRunners()', () => {
     const actorCallMock = vi.fn(async () => Promise.resolve({ id: 'fake-run-id' } as ActorRun));

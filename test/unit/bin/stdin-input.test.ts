@@ -47,6 +47,11 @@ describe('parseTestTargets', () => {
         expect(parseTestTargets(JSON.stringify([actorConfig]))).toStrictEqual([{ actorFullName: 'owner/a' }]);
     });
 
+    it('ignores testTokenEnvVar from stdin so only the repository config selects the token', () => {
+        const input = [{ actorFullName: 'owner/a', testTokenEnvVar: 'OTHER_TOKEN' }];
+        expect(parseTestTargets(JSON.stringify(input))).toStrictEqual([{ actorFullName: 'owner/a' }]);
+    });
+
     it('rejects an Actor given without its full name, also by its raw ID only', () => {
         expect(() => parseTestTargets('[{"actorRawId":"rawIdOfOwnerA0000"}]')).toThrow('actorFullName');
         expect(() => parseTestTargets('[{"actorFullName":"rawIdOfOwnerA0000"}]')).toThrow(

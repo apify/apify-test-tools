@@ -2,7 +2,7 @@ import process from 'node:process';
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-import { logger, logLevels } from '../../../bin/logger.js';
+import { debug, logger, logLevels } from '../../../bin/logger.js';
 import { writeJson } from '../../../bin/output.js';
 
 describe('logger and CLI output', () => {
@@ -15,6 +15,16 @@ describe('logger and CLI output', () => {
     afterEach(() => {
         logger.setLevel('info');
         vi.restoreAllMocks();
+    });
+
+    it('evaluates lazy debug messages only when enabled', () => {
+        const describeChanges = vi.fn(() => 'classified files');
+        debug(describeChanges);
+        expect(describeChanges).not.toHaveBeenCalled();
+        logger.setLevel('debug');
+        debug(describeChanges);
+        expect(describeChanges).toHaveBeenCalledOnce();
+        expect(process.stderr.write).toHaveBeenCalledExactlyOnceWith('classified files\n');
     });
 
     it.each(logLevels)('filters diagnostics at the %s level without writing to stdout', (level) => {

@@ -1,4 +1,4 @@
-import { logger } from './logger.js';
+import { debug } from './logger.js';
 import type { Commit } from './types.js';
 import { GitCommandError, runGitCommand } from './utils.js';
 import type { RelativeFile } from './utils/path/repo-relative.js';
@@ -22,7 +22,7 @@ export const getChangedFilesBetween = async (fromRef: string, toRef: string) => 
     });
 
     const changedFiles = changedFilesString.split('\0').filter(Boolean);
-    logger.info(`Changed files (up to 50): ${changedFiles.slice(0, 50).join(', ')}`);
+    debug('Changed paths', changedFiles);
     return changedFiles;
 };
 

@@ -1,12 +1,20 @@
+import type * as NodeFs from 'node:fs';
+import { readFileSync } from 'node:fs';
+
 import type { Actor, ActorClient, ActorRun, RunClient } from 'apify-client';
 import { ApifyClient } from 'apify-client';
 import type { TestContext } from 'vitest';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-import { type ActorBuild, getAffectedActors } from '../../index.js';
+import { type ActorBuild, findPrBuildNumber, getAffectedActors } from '../../index.js';
 import { DEFAULT_TEST_ACTOR_TIMEOUT_SECS } from '../../lib/consts.js';
 import { _private } from '../../lib/lib.js';
 import * as UtilsModule from '../../lib/utils.js';
+
+vi.mock('node:fs', async (importOriginal) => ({
+    ...(await importOriginal<typeof NodeFs>()),
+    readFileSync: vi.fn(),
+}));
 
 const { createTestRunners } = _private;
 
@@ -42,6 +50,60 @@ describe('getAffectedActors()', () => {
     ])('rejects invalid build lists (%s)', (value) => {
         vi.stubEnv('ACTOR_BUILDS', value);
         expect(getAffectedActors).toThrow('Failed to parse actor builds');
+    });
+});
+
+describe('findPrBuildNumber()', () => {
+    const readFileSyncMock = vi.mocked(readFileSync);
+
+    beforeEach(() => {
+        vi.stubEnv('ACTOR_BUILDS', JSON.stringify([{ actorFullName: 'owner/hub', buildNumber: '0.99.9' }]));
+        // As the PR workflow stores them: what `build` prints, with default builds as the name alone
+        readFileSyncMock.mockReturnValue(
+            JSON.stringify([
+                { actorFullName: 'owner/spoke', buildId: 'abc', actorRawId: 'raw', buildNumber: '0.99.3' },
+                { actorFullName: 'owner/default' },
+            ]),
+        );
+    });
+
+    afterEach(() => {
+        vi.unstubAllEnvs();
+        readFileSyncMock.mockReset();
+    });
+
+    it('finds the stored build of an Actor that ACTOR_BUILDS does not list', () => {
+        expect(findPrBuildNumber('owner/spoke')).toBe('0.99.3');
+        expect(readFileSyncMock).toHaveBeenCalledExactlyOnceWith('pr-builds.json', 'utf8');
+    });
+
+    it('prefers the build in ACTOR_BUILDS', () => {
+        vi.stubEnv('ACTOR_BUILDS', JSON.stringify([{ actorFullName: 'owner/spoke', buildNumber: '0.99.4' }]));
+        expect(findPrBuildNumber('owner/spoke')).toBe('0.99.4');
+    });
+
+    it('returns undefined for an Actor that ACTOR_BUILDS lists on its default build', () => {
+        vi.stubEnv('ACTOR_BUILDS', JSON.stringify([{ actorFullName: 'owner/spoke' }]));
+        expect(findPrBuildNumber('owner/spoke')).toBeUndefined();
+    });
+
+    it.each(['owner/default', 'owner/unknown'])('returns undefined without a stored build number (%s)', (name) => {
+        expect(findPrBuildNumber(name)).toBeUndefined();
+    });
+
+    it('warns and returns undefined when the stored builds cannot be read', () => {
+        const warn = vi.spyOn(console, 'warn').mockReturnValue(undefined);
+        readFileSyncMock.mockImplementation(() => {
+            throw new Error('ENOENT');
+        });
+        expect(findPrBuildNumber('owner/spoke')).toBeUndefined();
+        expect(warn).toHaveBeenCalledExactlyOnceWith(expect.stringContaining('Could not read pr-builds.json'));
+        warn.mockRestore();
+    });
+
+    it.each(['{', '{}', '[{"buildNumber":"0.99.3"}]'])('rejects invalid stored builds (%s)', (value) => {
+        readFileSyncMock.mockReturnValue(value);
+        expect(() => findPrBuildNumber('owner/spoke')).toThrow('Failed to parse pr-builds.json');
     });
 });
 

@@ -139,7 +139,8 @@ that commit. The consumer's own `node_modules` is left alone, so their tests kee
   `@apify/test-tools`.
 
 The CLI and the lib in one job can be different versions, so the formats between them are a contract: the
-`ACTOR_BUILDS` JSON that `build` writes and the lib reads, and the vitest JSON report (with the run each test started on its `meta`) that `test` reads. Add
+`ACTOR_BUILDS` JSON that `build` writes and the lib reads, the `pr-builds.json` file that `public_pr-build-test` stores and
+`findPrBuildNumber` reads, and the vitest JSON report (with the run each test started on its `meta`) that `test` reads. Add
 fields freely; renaming or removing one needs a new major tag. When the lib starts depending on a field, raise
 `OLDEST_SUPPORTED_LIB_VERSION` (below) to the lib version that first reads it.
 

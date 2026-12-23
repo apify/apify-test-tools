@@ -11,7 +11,7 @@ import {
 import { logger } from './logger.js';
 import { readStoredBuilds, type StoredBuild } from './stored-builds.js';
 import type { ActorConfig, Commit, ExistingBuild, GitRange } from './types.js';
-import { readConfigFile, readRepoSettings } from './utils/config/load-config.js';
+import { readConfigFile } from './utils/config/load-config.js';
 
 // The range always ends at the checked-out commit: check out what you want to inspect
 const HEAD = 'HEAD';
@@ -196,8 +196,7 @@ export const getAffectedActors = async ({
         throw new Error('Pass --base, --since, or both to select the commits to inspect.');
     }
 
-    const actorConfigs = await readConfigFile({ actors, ignore });
-    const { platformTestsGlob } = await readRepoSettings();
+    const { actorConfigs, platformTestsGlob } = await readConfigFile({ actors, ignore });
     const storedBuilds = await readStoredBuilds(storedBuildsFile);
     const getChangedInRange = async (range: GitRange) => {
         const changedFiles = await getChangedFilesBetween(range.fromRef, range.toRef);

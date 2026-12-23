@@ -3,17 +3,11 @@ import type { ActorConfig } from '../../types.js';
 import { safeReadJsonObjectFile } from '../json-file.js';
 import { ExistingFile, type RelativeDir } from '../path/repo-relative.js';
 import { readActorJson } from './actor-json.js';
-import { parseConfigFile, parseRepoSettings, parseResolvedConfigFile, type RepoSettings } from './parser.js';
+import { validateActorPaths } from './actor-paths.js';
+import { parseConfigFile } from './parser.js';
 import type { ResolvedActorConfig, ValidatedActorConfig } from './structures/base.js';
 
 export const CONFIG_FILE_NAME = 'apify-test-tools.config.json';
-
-// Reading the config happens in three stages, each one swappable on its own:
-//
-//   1. file                -> plain object          (safeReadJsonObjectFile)
-//   2. plain object        -> ValidatedActorConfig[] (parseConfigFile — picks a strategy, validates
-//                                                    and normalizes; see ./parser.ts)
-//   3. ValidatedActorConfig -> LoadedActorConfig    (loadActorConfig — reads .actor/actor.json)
 
 // #region utils
 
@@ -32,8 +26,8 @@ const findOverlappingContextPaths = (contextPaths: RelativeDir[]): [RelativeDir,
 
 // #region stages
 
-/** Stage 1 — the config file as a plain object, or a failure phrased for whoever wrote it. */
-const readConfigFileContents = async (): Promise<Record<string, unknown>> => {
+/** Read and parse the config file before any Actor paths are accessed. */
+const readParsedConfig = () => {
     let configFile: ExistingFile;
     try {
         configFile = new ExistingFile(CONFIG_FILE_NAME);
@@ -45,7 +39,7 @@ const readConfigFileContents = async (): Promise<Record<string, unknown>> => {
     }
     const file = safeReadJsonObjectFile(configFile);
     if (file.success) {
-        return file.contents;
+        return parseConfigFile(file.contents);
     }
 
     switch (file.reason) {
@@ -64,7 +58,7 @@ const readConfigFileContents = async (): Promise<Record<string, unknown>> => {
 };
 
 /**
- * Stage 3 — resolves one normalized entry against the repo, reading the actor's `.actor/actor.json`
+ * Resolves one normalized entry against the repo, reading the actor's `.actor/actor.json`
  * for its `dockerContextDir` and deciding which paths count as the actor's context.
  */
 export const loadActorConfig = (entry: ValidatedActorConfig): ActorConfig => {
@@ -100,24 +94,24 @@ export const loadActorConfig = (entry: ValidatedActorConfig): ActorConfig => {
 
 // #endregion
 
-export const readConfigFile = async (selection: { actors: string[]; ignore: string[] }): Promise<ActorConfig[]> => {
-    const rawFileContents = await readConfigFileContents();
-    const parsedConfigs = parseConfigFile(rawFileContents);
+export const readConfigFile = async (selection: { actors: string[]; ignore: string[] }) => {
+    const { actors, platformTestsGlob } = readParsedConfig();
+    const validatedActors = validateActorPaths(actors);
 
     const actorConfigs: ActorConfig[] = [];
-    for (const parsed of parsedConfigs) {
+    for (const actor of validatedActors) {
         // Sequential on purpose: the first actor with a problem should be the one reported.
-        actorConfigs.push(loadActorConfig(parsed));
+        actorConfigs.push(loadActorConfig(actor));
     }
 
-    return selectActors(selection, actorConfigs);
+    return { actorConfigs: selectActors(selection, actorConfigs), platformTestsGlob };
 };
 
 type PathlessConfig = Omit<ResolvedActorConfig, 'folder' | 'overrideActorContext'>;
 /** Read settings shared by all commands without initializing or validating local paths. */
 export const readBaseConfigFile = async () => {
-    const rawFileContents = await readConfigFileContents();
-    return parseResolvedConfigFile(rawFileContents).map(
+    const { actors } = readParsedConfig();
+    return actors.map(
         ({ actorFullName, buildTokenEnvVar, testTokenEnvVar }) =>
             // using `satisfies` here instead of return type annotation
             // so its not shown as `PathlessConfig` type on output or IDE, but the expanded form
@@ -128,9 +122,6 @@ export const readBaseConfigFile = async () => {
             }) satisfies PathlessConfig,
     );
 };
-
-/** The settings for the whole repository, such as `platformTestsGlob`, with their defaults filled in. */
-export const readRepoSettings = async (): Promise<RepoSettings> => parseRepoSettings(await readConfigFileContents());
 
 /** The env var each Actor's platform tests run with, by full name. `test` needs no local paths for it. */
 export const readTestTokenEnvVars = async (): Promise<Map<string, string>> => {

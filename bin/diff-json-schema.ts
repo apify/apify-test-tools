@@ -1,4 +1,4 @@
-import { logger } from './logger.js';
+import { debug } from './logger.js';
 import type { GitRange } from './types.js';
 import { runGitCommand } from './utils.js';
 
@@ -42,7 +42,7 @@ export const isCosmeticOnlyJsonSchemaChange = async (
             .catch(() => undefined),
     ]);
     if (!oldJson || !newJson) {
-        logger.info(
+        debug(
             `Failed to get JSON content for ${changedFilepath} at refs ${oldRef} and ${newRef}, maybe it is new file or deleted? Treating it as a non-cosmetic change.`,
         );
         return false;

@@ -1,6 +1,6 @@
 import { isCosmeticOnlyJsonSchemaChange } from './diff-json-schema.js';
 import { type DockerIgnoreMatcher, loadDockerIgnore } from './dockerignore.js';
-import { logger } from './logger.js';
+import { debug } from './logger.js';
 import { createTestFilesMatcher } from './test-files-glob.js';
 import type { ActorConfig, GitRange } from './types.js';
 import { type RelativeDir, RelativeFile } from './utils/path/repo-relative.js';
@@ -175,15 +175,14 @@ const groupFilesByActorSet = (fileToActors: Map<string, Set<string>>): ChangeGro
     });
 };
 
-const logChangeGroups = (groups: ChangeGroup[]): void => {
-    for (const { actors, files } of groups) {
-        if (actors.length > 1) {
-            logger.info(`[DIFF]: Shared changes for actors ${actors.join(', ')}: ${files.join(', ')}`);
-        } else {
-            logger.info(`[DIFF]: Changes specific to actor ${actors[0]}: ${files.join(', ')}`);
-        }
-    }
-};
+const describeChanges = (entries: Map<string, ActorChangeEntry>) =>
+    groupFilesByActorSet(buildFileToActorsMap(entries))
+        .map(({ actors, files }) =>
+            actors.length > 1
+                ? `[DIFF]: Shared changes for actors ${actors.join(', ')}: ${files.join(', ')}`
+                : `[DIFF]: Changes specific to actor ${actors[0]}: ${files.join(', ')}`,
+        )
+        .join('\n');
 
 export interface ChangedActors {
     /** Actors with at least one functional change. They need a new build and tests. */
@@ -203,7 +202,7 @@ export const getChangedActors = async ({
     actorConfigs,
     range,
     platformTestsGlob,
-}: ShouldBuildAndTestOptions): Promise<ChangedActors> => {
+}: ShouldBuildAndTestOptions): Promise<ChangedActors & { unmatchedTests: string[] }> => {
     const actorsChangedMap = new Map<string, ActorChangeEntry>();
     const testFilesInContext = new Set<string>();
     const isTestFile = createTestFilesMatcher(platformTestsGlob);
@@ -226,7 +225,10 @@ export const getChangedActors = async ({
                 testFilesInContext.add(originalFilePath);
             }
 
-            if (change.impact === 'ignored' || change.impact === 'outside-context') continue;
+            if (change.impact === 'ignored' || change.impact === 'outside-context') {
+                debug(`[${actorConfig.actorFullName}] ${originalFilePath} (${change.impact})`);
+                continue;
+            }
 
             const entry = actorsChangedMap.get(actorConfig.folder.path) ?? {
                 actorConfig,
@@ -235,7 +237,7 @@ export const getChangedActors = async ({
                 hasCosmeticChange: false,
                 hasTestChange: false,
             };
-            entry.files.push(originalFilePath);
+            entry.files.push(`${originalFilePath} (${change.impact})`);
             entry.hasFunctionalChange ||= change.impact === 'functional';
             entry.hasCosmeticChange ||= change.impact === 'cosmetic';
             entry.hasTestChange ||= change.impact === 'test';
@@ -245,16 +247,8 @@ export const getChangedActors = async ({
 
     // Log changes grouped by actor set, so changes shared across actors are logged once
     // instead of being repeated per actor.
-    logChangeGroups(groupFilesByActorSet(buildFileToActorsMap(actorsChangedMap)));
-
-    for (const testFile of filepathsChanged.filter(
-        (filePath) => isTestFile(filePath) && !testFilesInContext.has(filePath),
-    )) {
-        logger.warn(
-            `[DIFF]: Test file ${testFile} is outside every Actor's context, so changing only it builds and tests nothing. ` +
-                `Add its folder to "overrideActorContext" of the Actors it tests.`,
-        );
-    }
+    debug(() => describeChanges(actorsChangedMap));
+    const unmatchedTests = filepathsChanged.filter((path) => isTestFile(path) && !testFilesInContext.has(path));
 
     const entries = Array.from(actorsChangedMap.values());
     const functional = entries.filter((entry) => entry.hasFunctionalChange).map((entry) => entry.actorConfig);
@@ -263,10 +257,5 @@ export const getChangedActors = async ({
         .map((entry) => entry.actorConfig);
     const test = entries.filter((entry) => entry.hasTestChange).map((entry) => entry.actorConfig);
 
-    const names = (configs: ActorConfig[]) => configs.map((config) => config.actorFullName).join(', ') || 'none';
-    logger.info(`[DIFF]: Actors with functional changes: ${names(functional)}`);
-    logger.info(`[DIFF]: Actors with only cosmetic changes: ${names(cosmetic)}`);
-    logger.info(`[DIFF]: Actors with platform test changes: ${names(test)}`);
-
-    return { functional, cosmetic, test };
+    return { functional, cosmetic, test, unmatchedTests };
 };

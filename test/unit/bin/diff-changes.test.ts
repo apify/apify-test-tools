@@ -2,7 +2,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 
-import { afterAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { getChangedActors } from '../../../bin/diff-changes.js';
 import * as DiffJsonSchema from '../../../bin/diff-json-schema.js';
@@ -475,7 +475,7 @@ describe('getChangedActors', () => {
             range,
             platformTestsGlob: 'test/platform/**',
         });
-        expect(result).toStrictEqual({ functional: [miniActor], cosmetic: [], test: [miniActor] });
+        expect(result).toStrictEqual({ unmatchedTests: [], functional: [miniActor], cosmetic: [], test: [miniActor] });
     });
 
     it('test file listed in .dockerignore stays ignored without a platform tests glob', async () => {
@@ -485,7 +485,7 @@ describe('getChangedActors', () => {
             actorConfigs: [miniActor],
             range,
         });
-        expect(result).toStrictEqual({ functional: [], cosmetic: [], test: [] });
+        expect(result).toStrictEqual({ unmatchedTests: [], functional: [], cosmetic: [], test: [] });
     });
 
     it('platform tests glob matches case-insensitively and does not bypass .dockerignore for other files', async () => {
@@ -615,6 +615,7 @@ describe('getChangedActors', () => {
             actorJson: { ...miniActor.actorJson, [field]: linkedFile },
         };
         expect(await getChangedActors({ filepathsChanged: [linkedFile.path], actorConfigs: [actor], range })).toEqual({
+            unmatchedTests: [],
             functional: [],
             cosmetic: [actor],
             test: [],
@@ -631,10 +632,20 @@ describe('getChangedActors', () => {
             };
             const options = { filepathsChanged: [linkedFile.path], actorConfigs: [actor], range };
             vi.mocked(DiffJsonSchema.isCosmeticOnlyJsonSchemaChange).mockResolvedValue(true);
-            expect(await getChangedActors(options)).toEqual({ functional: [], cosmetic: [actor], test: [] });
+            expect(await getChangedActors(options)).toEqual({
+                unmatchedTests: [],
+                functional: [],
+                cosmetic: [actor],
+                test: [],
+            });
             expect(DiffJsonSchema.isCosmeticOnlyJsonSchemaChange).toHaveBeenCalledWith(range, linkedFile.path);
             vi.mocked(DiffJsonSchema.isCosmeticOnlyJsonSchemaChange).mockResolvedValue(false);
-            expect(await getChangedActors(options)).toEqual({ functional: [actor], cosmetic: [], test: [] });
+            expect(await getChangedActors(options)).toEqual({
+                unmatchedTests: [],
+                functional: [actor],
+                cosmetic: [],
+                test: [],
+            });
         },
     );
 
@@ -667,8 +678,8 @@ describe('getChangedActors', () => {
                 }),
             ).toEqual(
                 field === 'dockerfile'
-                    ? { functional: [actor], cosmetic: [], test: [] }
-                    : { functional: [], cosmetic: [actor], test: [] },
+                    ? { unmatchedTests: [], functional: [actor], cosmetic: [], test: [] }
+                    : { unmatchedTests: [], functional: [], cosmetic: [actor], test: [] },
             );
         }
     });
@@ -688,10 +699,20 @@ describe('getChangedActors', () => {
         for (const schema of datasetSchemas) {
             const options = { filepathsChanged: [schema.path], actorConfigs: [actor, standaloneActor], range };
             vi.mocked(DiffJsonSchema.isCosmeticOnlyJsonSchemaChange).mockResolvedValue(true);
-            expect(await getChangedActors(options)).toEqual({ functional: [], cosmetic: [actor], test: [] });
+            expect(await getChangedActors(options)).toEqual({
+                unmatchedTests: [],
+                functional: [],
+                cosmetic: [actor],
+                test: [],
+            });
             expect(DiffJsonSchema.isCosmeticOnlyJsonSchemaChange).toHaveBeenCalledWith(range, schema.path);
             vi.mocked(DiffJsonSchema.isCosmeticOnlyJsonSchemaChange).mockResolvedValue(false);
-            expect(await getChangedActors(options)).toEqual({ functional: [actor], cosmetic: [], test: [] });
+            expect(await getChangedActors(options)).toEqual({
+                unmatchedTests: [],
+                functional: [actor],
+                cosmetic: [],
+                test: [],
+            });
         }
     });
 
@@ -703,7 +724,7 @@ describe('getChangedActors', () => {
                 actorConfigs: [miniActor],
                 range,
             }),
-        ).toEqual({ functional: [miniActor], cosmetic: [], test: [] });
+        ).toEqual({ unmatchedTests: [], functional: [miniActor], cosmetic: [], test: [] });
         expect(DiffJsonSchema.isCosmeticOnlyJsonSchemaChange).not.toHaveBeenCalled();
     });
 
@@ -714,15 +735,20 @@ describe('getChangedActors', () => {
                 actorConfigs: [standaloneActor],
                 range,
             }),
-        ).toEqual({ functional: [], cosmetic: [], test: [] });
+        ).toEqual({ unmatchedTests: [], functional: [], cosmetic: [], test: [] });
     });
 });
 
 describe('getChangedActors logging', () => {
+    const lines = () => vi.mocked(process.stderr.write).mock.calls.flatMap(([text]) => String(text).trim().split('\n'));
+    afterEach(() => {
+        logger.setLevel('info');
+        vi.restoreAllMocks();
+    });
     beforeEach(() => {
+        logger.setLevel('debug');
+        vi.spyOn(process.stderr, 'write').mockReturnValue(true);
         vi.spyOn(DiffJsonSchema, 'isCosmeticOnlyJsonSchemaChange').mockResolvedValue(false);
-        vi.spyOn(logger, 'info').mockImplementation(() => undefined);
-        vi.spyOn(logger, 'warn').mockImplementation(() => undefined);
     });
 
     it('logs a single "specific" group for a single actor with one functional file', async () => {
@@ -732,11 +758,7 @@ describe('getChangedActors logging', () => {
             range,
         });
 
-        expect(logger.info).toHaveBeenCalledWith(
-            '[DIFF]: Changes specific to actor foo/bar: actors/foo_bar/src/main.ts',
-        );
-        expect(logger.info).toHaveBeenCalledWith('[DIFF]: Actors with functional changes: foo/bar');
-        expect(logger.info).toHaveBeenCalledWith('[DIFF]: Actors with only cosmetic changes: none');
+        expect(lines()).toContain('[DIFF]: Changes specific to actor foo/bar: actors/foo_bar/src/main.ts (functional)');
     });
 
     it('logs a single "shared" group when two actors are triggered by the exact same file', async () => {
@@ -749,11 +771,10 @@ describe('getChangedActors logging', () => {
             range,
         });
 
-        expect(logger.info).toHaveBeenCalledWith(
-            '[DIFF]: Shared changes for actors team/actor-a, team/actor-b: shared/shared.ts',
+        expect(lines()).toContain(
+            '[DIFF]: Shared changes for actors team/actor-a, team/actor-b: shared/shared.ts (functional)',
         );
-        expect(logger.info).not.toHaveBeenCalledWith(expect.stringContaining('Changes specific to actor'));
-        expect(logger.info).toHaveBeenCalledWith('[DIFF]: Actors with functional changes: team/actor-a, team/actor-b');
+        expect(lines()).not.toContainEqual(expect.stringContaining('Changes specific to actor'));
     });
 
     it('logs shared and specific groups in descending-size order for partial overlap across actors', async () => {
@@ -766,54 +787,46 @@ describe('getChangedActors logging', () => {
             range,
         });
 
-        const errorCalls = vi.mocked(logger.info).mock.calls.map((call) => call[0]);
-
-        expect(errorCalls).toEqual([
-            '[DIFF]: Shared changes for actors team/actor-a, team/actor-b: shared.ts',
-            '[DIFF]: Changes specific to actor team/actor-a: actors/a/a-only.ts',
-            '[DIFF]: Changes specific to actor team/actor-b: actors/b/b-only.ts',
-            '[DIFF]: Actors with functional changes: team/actor-a, team/actor-b',
-            '[DIFF]: Actors with only cosmetic changes: none',
-            '[DIFF]: Actors with platform test changes: none',
+        const debugCalls = lines().filter((line) => line.startsWith('[DIFF]'));
+        expect(debugCalls).toEqual([
+            '[DIFF]: Shared changes for actors team/actor-a, team/actor-b: shared.ts (functional)',
+            '[DIFF]: Changes specific to actor team/actor-a: actors/a/a-only.ts (functional)',
+            '[DIFF]: Changes specific to actor team/actor-b: actors/b/b-only.ts (functional)',
         ]);
     });
 
-    const outsideContextWarning = (testFile: string) =>
-        `[DIFF]: Test file ${testFile} is outside every Actor's context, so changing only it builds and tests nothing. ` +
-        'Add its folder to "overrideActorContext" of the Actors it tests.';
-
-    it('warns about a changed test file outside every Actor context', async () => {
-        await getChangedActors({
+    it('returns a changed test file outside every Actor context', async () => {
+        const result = await getChangedActors({
             filepathsChanged: ['test/platform/standalone.test.ts'],
             actorConfigs: [standaloneActor],
             range,
             platformTestsGlob: 'test/platform/**',
         });
 
-        expect(logger.warn).toHaveBeenCalledWith(outsideContextWarning('test/platform/standalone.test.ts'));
+        expect(result.unmatchedTests).toEqual(['test/platform/standalone.test.ts']);
     });
 
-    it('still warns when the same push also rebuilds an Actor', async () => {
-        const result = await changedActorsFor({
+    it('still returns unmatched tests when the same push also rebuilds an Actor', async () => {
+        const result = await getChangedActors({
             filepathsChanged: ['test/platform/standalone.test.ts', 'standalone-actors/standalone/src/main.ts'],
             actorConfigs: [standaloneActor],
             range,
             platformTestsGlob: 'test/platform/**',
         });
 
-        expect(result).toEqual([standaloneActor]);
-        expect(logger.warn).toHaveBeenCalledWith(outsideContextWarning('test/platform/standalone.test.ts'));
+        expect(result.functional).toEqual([standaloneActor]);
+        expect(result.unmatchedTests).toEqual(['test/platform/standalone.test.ts']);
     });
 
-    it('does not warn about test files inside an Actor context, even cosmetic ones', async () => {
-        await getChangedActors({
+    it('excludes test files inside an Actor context, even cosmetic ones', async () => {
+        const result = await getChangedActors({
             filepathsChanged: ['test/platform/foo.test.ts', 'test/platform/README.md', 'test/platform/CHANGELOG.md'],
             actorConfigs: [miniActor],
             range,
             platformTestsGlob: 'test/platform/**',
         });
 
-        expect(logger.warn).not.toHaveBeenCalled();
+        expect(result.unmatchedTests).toEqual([]);
     });
 
     it('logs no group lines when zero actors changed', async () => {
@@ -823,10 +836,8 @@ describe('getChangedActors logging', () => {
             range,
         });
 
-        expect(logger.info).not.toHaveBeenCalledWith(expect.stringContaining('Shared changes'));
-        expect(logger.info).not.toHaveBeenCalledWith(expect.stringContaining('Changes specific to'));
-        expect(logger.info).toHaveBeenCalledWith('[DIFF]: Actors with functional changes: none');
-        expect(logger.info).toHaveBeenCalledWith('[DIFF]: Actors with only cosmetic changes: none');
+        expect(lines()).not.toContainEqual(expect.stringContaining('Shared changes'));
+        expect(lines()).not.toContainEqual(expect.stringContaining('Changes specific to'));
     });
 });
 
@@ -845,12 +856,17 @@ describe('getChangedActors split by impact', () => {
             actorConfigs,
             range,
         });
-        expect(result).toStrictEqual({ functional: [miniActor], cosmetic: [standaloneActor], test: [] });
+        expect(result).toStrictEqual({
+            unmatchedTests: [],
+            functional: [miniActor],
+            cosmetic: [standaloneActor],
+            test: [],
+        });
     });
 
     it('returns empty lists when nothing relevant changed', async () => {
         expect(
             await getChangedActors({ filepathsChanged: ['.vscode/settings.json'], actorConfigs, range }),
-        ).toStrictEqual({ functional: [], cosmetic: [], test: [] });
+        ).toStrictEqual({ unmatchedTests: [], functional: [], cosmetic: [], test: [] });
     });
 });

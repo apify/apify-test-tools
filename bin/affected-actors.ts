@@ -1,3 +1,4 @@
+import type { CommandLogger } from './command-logger.js';
 import { type ChangedActors, getChangedActors } from './diff-changes.js';
 import {
     findCommitSha,
@@ -8,7 +9,7 @@ import {
     resolveCommitSha,
     resolveReleaseBaseCommit,
 } from './git.js';
-import { logger } from './logger.js';
+import { debug } from './logger.js';
 import { readStoredBuilds, type StoredBuild } from './stored-builds.js';
 import type { ActorConfig, Commit, ExistingBuild, GitRange } from './types.js';
 import { readConfigFile, readRepoSettings } from './utils/config/load-config.js';
@@ -87,23 +88,7 @@ const existingBuildFor = (
     return { buildId, actorRawId, buildNumber };
 };
 
-const names = (configs: ActorConfig[]) => configs.map(({ actorFullName }) => ({ actorFullName }));
-
-/** The branch's last validated commit, unless it can't narrow anything down. */
-const findValidatedSha = async (since: string, headSha: string): Promise<string | undefined> => {
-    const sinceSha = await findCommitSha(since);
-    if (!sinceSha) {
-        logger.info(
-            `Last validated commit ${since} is not in the local history (force-push?), checking the whole branch`,
-        );
-        return undefined;
-    }
-    if (sinceSha === headSha) {
-        logger.info('Last validated commit is HEAD, so this is a rerun: checking the whole branch from scratch');
-        return undefined;
-    }
-    return sinceSha;
-};
+const actorNames = (configs: ActorConfig[]) => configs.map(({ actorFullName }) => ({ actorFullName }));
 
 /**
  * This is Juan's magical algorithm where we need just 2 git diffs to determine functional changes on Actors.
@@ -179,17 +164,106 @@ const intersectChangedInBranchVsSince = (branch: ChangedActors, sinceValidated: 
     return narrowed;
 };
 
+const logGroup = <T extends { actorFullName: string }>(
+    logger: CommandLogger,
+    label: string,
+    actors: T[],
+    describe: (actor: T) => string = (actor) => actor.actorFullName,
+) => {
+    if (!actors.length) return;
+    const limit = 10;
+    const rest = actors.length - limit;
+    logger.info(`  ${label}: ${actors.slice(0, limit).map(describe).join(', ')}${rest > 0 ? ` (+${rest} more)` : ''}`);
+    if (rest > 0) debug(() => `  ${label} (remaining): ${actors.slice(limit).map(describe).join(', ')}`);
+};
+
+const touched = ({ functional, cosmetic, test }: ChangedActors) => new Set([...functional, ...cosmetic, ...test]);
+
+/** Report the workflow's next step from the same lists we send to stdout. */
+const logSelection = (
+    logger: CommandLogger,
+    result: AffectedActors,
+    branch: ChangedActors,
+    recent: ChangedActors | undefined,
+    isPr: boolean,
+) => {
+    const {
+        functionallyChangedActors: functional,
+        cosmeticallyChangedActors: cosmetic,
+        testChangedActors: tests,
+    } = result;
+    logger.info('Selection');
+    if (!isPr) {
+        logGroup(logger, 'Release (functional changes)', functional);
+        logGroup(logger, 'Release (cosmetic changes)', cosmetic);
+        const released = new Set(cosmetic.map((actor) => actor.actorFullName));
+        logGroup(
+            logger,
+            'Skip (only platform tests changed)',
+            tests.filter((actor) => !released.has(actor.actorFullName)),
+        );
+        logger.info(`Actors selected for release: ${functional.length + cosmetic.length}`);
+        return;
+    }
+
+    logGroup(logger, 'Build and test (functional changes)', functional);
+    const rebuild = tests.filter((actor) => !actor.build);
+    logGroup(logger, 'Build and test (tests changed, no stored PR build)', rebuild);
+    logGroup(
+        logger,
+        'Test on default build (tests changed, no code changes on PR)',
+        tests.filter((actor) => actor.build === 'default'),
+    );
+    logGroup(
+        logger,
+        'Test on stored PR build if still usable (tests changed)',
+        tests.filter((actor) => typeof actor.build === 'object'),
+        ({ actorFullName, build }) =>
+            typeof build === 'object' ? `${actorFullName} (${build.buildNumber})` : actorFullName,
+    );
+    const testing = new Set(tests.map((actor) => actor.actorFullName));
+    logGroup(
+        logger,
+        'Skip (cosmetic changes only)',
+        cosmetic.filter((actor) => !testing.has(actor.actorFullName)),
+    );
+    if (recent) {
+        const onBranch = touched(branch);
+        const sinceValidation = touched(recent);
+        const selected = new Set([...functional, ...cosmetic, ...tests].map((actor) => actor.actorFullName));
+        const skipped = [...onBranch].filter((actor) => !selected.has(actor.actorFullName));
+        logGroup(
+            logger,
+            'Skip (already validated)',
+            skipped.filter((actor) => !sinceValidation.has(actor)),
+        );
+        logGroup(
+            logger,
+            'Skip (no matching change type in both comparisons)',
+            skipped.filter((actor) => sinceValidation.has(actor)),
+        );
+        logGroup(
+            logger,
+            'Skip (no changes on this PR)',
+            [...sinceValidation].filter((actor) => !onBranch.has(actor)),
+        );
+    }
+    const total = functional.length + tests.length;
+    logger.info(
+        total
+            ? `Actors to test: ${total}. New builds required: ${functional.length + rebuild.length}. Existing builds to try: ${tests.length - rebuild.length}.`
+            : 'No Actors selected for building or testing.',
+    );
+};
+
 /**
  * Finds the Actors whose context changed in the given range. `base` selects the branch's own changes
  * (a PR), `since` the changes after a known commit (a release, or the last validated commit of a PR).
  */
-export const getAffectedActors = async ({
-    base,
-    since: sinceOption,
-    storedBuilds: storedBuildsFile,
-    actors,
-    ignore,
-}: AffectedActorsOptions): Promise<AffectedActors> => {
+export const getAffectedActors = async (
+    { base, since: sinceOption, storedBuilds: storedBuildsFile, actors, ignore }: AffectedActorsOptions,
+    logger: CommandLogger,
+): Promise<AffectedActors> => {
     // An empty --since (e.g. an empty cache file) means the same as not passing it
     const since = sinceOption || undefined;
     if (!base && !since) {
@@ -198,18 +272,34 @@ export const getAffectedActors = async ({
 
     const actorConfigs = await readConfigFile({ actors, ignore });
     const { platformTestsGlob } = await readRepoSettings();
-    const storedBuilds = await readStoredBuilds(storedBuildsFile);
-    const getChangedInRange = async (range: GitRange) => {
+    const { builds: storedBuilds, invalid } = await readStoredBuilds(storedBuildsFile);
+    if (invalid) {
+        logger.warn(`Stored builds file ${storedBuildsFile} is invalid. PR builds cannot be reused: ${invalid}`);
+    }
+    const warned = new Set<string>();
+    const getChangedInRange = async (label: string, range: GitRange) => {
+        logger.info(`${label} (${range.fromRef.slice(0, 8)} → ${range.toRef.slice(0, 8)})`);
         const changedFiles = await getChangedFilesBetween(range.fromRef, range.toRef);
-        return {
-            changedFiles,
-            changedActors: await getChangedActors({
-                filepathsChanged: changedFiles,
-                actorConfigs,
-                range,
-                platformTestsGlob,
-            }),
-        };
+        logger.info(`  Changed files: ${changedFiles.length}`);
+        const changedActors = await getChangedActors({
+            filepathsChanged: changedFiles,
+            actorConfigs,
+            range,
+            platformTestsGlob,
+        });
+        for (const file of changedActors.unmatchedTests) {
+            if (warned.has(file)) continue;
+            warned.add(file);
+            logger.warn(
+                `Test file ${file} is outside every selected Actor's context, so changing only it builds and tests nothing. ` +
+                    'Add its folder to "overrideActorContext" of the Actors it tests.',
+            );
+        }
+        logGroup(logger, 'Functional', changedActors.functional);
+        logGroup(logger, 'Cosmetic', changedActors.cosmetic);
+        logGroup(logger, 'Platform tests', changedActors.test);
+        if (!touched(changedActors).size) logger.info('  No changes affect the selected Actors.');
+        return { changedFiles, changedActors };
     };
 
     const headSha = await resolveCommitSha(HEAD);
@@ -219,17 +309,34 @@ export const getAffectedActors = async ({
         toRef: headSha,
     };
 
-    // Falls back to rangeVsBase.fromRef when there's no (usable) last validated commit — same as
-    // intersecting the branch's changes with themselves, which is a no-op (see this function's docs).
-    const validatedSha = base && since ? await findValidatedSha(since, headSha) : undefined;
-    const sinceFromRef = validatedSha ?? rangeVsBase.fromRef;
+    logger.info(`Finding affected Actors at HEAD ${headSha.slice(0, 8)}. Actors considered: ${actorConfigs.length}.`);
+    let validatedSha: string | undefined;
+    if (base && since) {
+        const commit = await findCommitSha(since);
+        if (!commit) {
+            logger.warn(`Last validated commit ${since} is missing from local history. Checking the whole PR.`);
+        } else if (commit === headSha) {
+            logger.info('Last validated commit is HEAD. Rechecking the whole PR.');
+        } else if (commit === rangeVsBase.fromRef) {
+            logger.info('Last validation matches the merge base. Checking the whole PR once.');
+        } else {
+            validatedSha = commit;
+        }
+    } else if (base) {
+        logger.info('No previous validation supplied. Checking the whole PR.');
+    }
 
-    const { changedFiles, changedActors: changedVsBase } = await getChangedInRange(rangeVsBase);
-    const { changedActors: changedSinceActors } = await getChangedInRange({ fromRef: sinceFromRef, toRef: headSha });
-    // See this function's docs to understand the algorithm: only intersection counts as functional, otherwise it's cosmetic.
-    const changedActors = intersectChangedInBranchVsSince(changedVsBase, changedSinceActors);
+    const { changedFiles, changedActors: changedVsBase } = await getChangedInRange(
+        base ? `PR changes relative to ${base}` : 'Changes since the last release',
+        rangeVsBase,
+    );
+    const recent = validatedSha
+        ? (await getChangedInRange('Changes since the last validation', { fromRef: validatedSha, toRef: headSha }))
+              .changedActors
+        : undefined;
+    const changedActors = recent ? intersectChangedInBranchVsSince(changedVsBase, recent) : changedVsBase;
 
-    return {
+    const result: AffectedActors = {
         version: 1,
         head: headSha,
         commits: await getCommitsBetween(rangeVsBase.fromRef, rangeVsBase.toRef),
@@ -240,8 +347,8 @@ export const getAffectedActors = async ({
             changedFiles,
             actorConfigs.flatMap(({ actorJson }) => (actorJson.changelog ? [actorJson.changelog] : [])),
         ),
-        functionallyChangedActors: names(changedActors.functional),
-        cosmeticallyChangedActors: names(changedActors.cosmetic),
+        functionallyChangedActors: actorNames(changedActors.functional),
+        cosmeticallyChangedActors: actorNames(changedActors.cosmetic),
         testChangedActors: changedActors.test
             .filter((actor) => !changedActors.functional.includes(actor))
             .map((actor) => {
@@ -249,4 +356,9 @@ export const getAffectedActors = async ({
                 return build ? { actorFullName: actor.actorFullName, build } : { actorFullName: actor.actorFullName };
             }),
     };
+    const affected = new Set([...touched(changedVsBase), ...(recent ? touched(recent) : [])]);
+    const unaffected = actorConfigs.length - affected.size;
+    if (unaffected) logger.info(`Unaffected Actors: ${unaffected}`);
+    logSelection(logger, result, changedVsBase, recent, Boolean(base));
+    return result;
 };

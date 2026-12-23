@@ -61,9 +61,16 @@ string, such as an Actor ID, throws, so the test file fails to load instead of t
 `fn` gets the Vitest test context with:
 
 - `expect`, extended with the [custom matchers](#custom-matchers).
+- `runTask`, which runs a [saved Task](#runtasktaskid-options) for this Actor.
 - `run`, which runs the Actor, see [`run(options)`](#runoptions).
 - `apifyClient`, an `ApifyClient` with the Actor's test token, e.g. to read storages the run left elsewhere. Use it
   rather than a client of your own, whose token may not see the runs.
+
+> [!WARNING]
+> `run` and `runTask` try to grant anyone with the run ID read access to the **entire run**, including its
+> input, logs and default storages. Before running tests, check all inputs, including saved Task inputs,
+> for sensitive data. Consider marking fields that handle sensitive data as secret inputs in the Actor's
+> input schema to keep their values out of the shared input. Avoid logging or storing those values in plain text.
 
 `expect` is soft: a failed assertion marks the test as failed, but the test continues, so one run reports every failed
 check. Use `expect.hard(...)` for an assertion that must stop the test, e.g. before indexing into a list that may be
@@ -123,7 +130,7 @@ to the test as a Vitest annotation.
 | ---------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `input`          | Actor input                                                                                                                                                                                                                                                     |
 | `prefilledInput` | When `true`, `input` is merged on top of the prefilled values from the input schema of the build under test                                                                                                                                                     |
-| `options`        | [Actor call options](https://docs.apify.com/api/client/js/reference/interface/ActorCallOptions), such as `memory`. `timeout` is in seconds and defaults to the Actor's default run timeout, capped at 59 minutes, so the run finishes before the test times out |
+| `options`        | [Actor call options](https://docs.apify.com/api/client/js/reference/interface/ActorCallOptions), such as `memory`. `timeout` is in seconds and defaults to the Actor's default run timeout, capped at 59 minutes for positive values. Zero means no run timeout |
 | `runId`          | Don't start a run. Return this existing run instead, without the 20-second wait. Every other option is ignored                                                                                                                                                  |
 
 #### Using prefilled input
@@ -148,6 +155,28 @@ testActor('john.doe/my-actor', 'validate existing run', async ({ expect, run }) 
     await expect(runResult).toFinishWith({ datasetItemCount: 100 });
 });
 ```
+
+### `runTask(taskId, options?)`
+
+The test token must have access to the Task. Before starting it, `runTask` checks that the Task belongs to the
+Actor under test. The test's `buildNumber` overrides the Task's saved build for this run only. Without a build
+number, the Task keeps its saved build setting.
+
+```ts
+testActor('myteam/web-scraper', 'scrapes a smaller sample', async ({ runTask, expect }) => {
+    const result = await runTask('myTaskId', { input: { maxPagesPerCrawl: 5 } });
+    await expect(result).toFinishWith({ datasetItemCount: { min: 1 } });
+});
+```
+
+Each top-level key in `input` replaces its entire saved value, including objects and arrays. Omitted keys keep
+their saved values. Pass Task call options such as `memory` or `timeout` under `options`. By default, `runTask`
+uses the saved Task timeout or falls back to the Actor timeout. Both `run` and `runTask` cap positive inherited
+timeouts at 59 minutes. An explicit `options.timeout` overrides that cap. Zero means no run timeout, even when
+inherited, so the run can continue after Vitest times out.
+
+Like `run`, this returns a [`RunTestResult`](#runtestresult). Passing `runId` reuses an existing run and skips
+Actor and Task lookup.
 
 ## `testServerInterfaceActor(actorFullName, testName, fn, options?)`
 

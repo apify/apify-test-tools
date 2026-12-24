@@ -14,23 +14,25 @@ import {
 } from './consts.js';
 import { extendExpect } from './extend-expect.js';
 import { RunTestResult } from './run-test-result.js';
-import type { ActorBuild, ActorTestOptions, RunOptions } from './types.js';
+import type { ActorBuild, ActorTestOptions, RunOptions, RunTaskOptions } from './types.js';
+import { actorBuildsSchema } from './types.js';
 import { getActorPrefilledInput, sleep } from './utils.js';
 
 const ACTOR_BUILDS = 'ACTOR_BUILDS';
-let actorBuilds: ActorBuild[] = [];
-try {
+
+/** Reads the Actors selected for testing from ACTOR_BUILDS, or returns an empty list when unset. */
+export function getAffectedActors(): ActorBuild[] {
     const actorBuildsEnv = process.env[ACTOR_BUILDS];
-    if (actorBuildsEnv) {
-        actorBuilds = JSON.parse(actorBuildsEnv);
-        if (!Array.isArray(actorBuilds)) {
-            throw new Error(`${ACTOR_BUILDS} env variable should contain a JSON array, got ${typeof actorBuilds}`);
-        }
+    if (!actorBuildsEnv) return [];
+
+    try {
+        return actorBuildsSchema.parse(JSON.parse(actorBuildsEnv));
+    } catch (err) {
+        throw new Error(`Failed to parse actor builds: ${err}`);
     }
-} catch (err) {
-    throw new Error(`Failed to parse actor builds: ${err}`);
 }
 
+const actorBuilds = getAffectedActors();
 const config = new Map(actorBuilds.map((build) => [build.actorFullName, build]));
 
 export { ExpectStatic };
@@ -107,8 +109,8 @@ const defineActorTest = (
 const prunedAfterFile = new Set<string>();
 
 /**
- * `fn` gets `run`, which starts the Actor, and `apifyClient`, the client with the token the Actor's tests run with,
- * e.g. to read storages the run left elsewhere.
+ * `fn` gets `run` to start the Actor, `runTask` to start a saved Task of that Actor, and `apifyClient`
+ * authenticated with the Actor's test token. The token must have access to any Task the test runs.
  *
  * @param actor - The Actor's full name, `owner/name`, e.g. `"apify/web-scraper"`, or an Actor from `defineActor`.
  * Such an ad-hoc Actor always runs: it is built from its source on the first `run`, and its builds older than
@@ -117,15 +119,18 @@ const prunedAfterFile = new Set<string>();
 export const testActor = <T>(
     actor: string | DefinedActor,
     testName: string,
-    fn: TestFunction<{ run: ReturnType<typeof createStartRunFn<T>>; apifyClient: ApifyClient }>,
+    fn: TestFunction<ReturnType<typeof createTestRunners<T>> & { apifyClient: ApifyClient }>,
     testOptions?: ActorTestOptions,
 ) => {
     if (typeof actor === 'string') {
         defineActorTest(actor, testName, testOptions, async (context) => {
             const apifyClient = getApifyClient(actor);
             const build = config.get(actor);
-            const run = createStartRunFn<T>(apifyClient, context, async () => ({ actorId: actor, build }));
-            await fn({ ...context, apifyClient, run });
+            const { run, runTask } = createTestRunners<T>(apifyClient, context, async () => ({
+                actorId: actor,
+                build,
+            }));
+            await fn({ ...context, apifyClient, run, runTask });
         });
         return;
     }
@@ -137,7 +142,7 @@ export const testActor = <T>(
     }
     vitestTest(`${actor.name}: ${testName}`, { ...DEFAULT_TEST_OPTIONS, ...testOptions }, async (context) => {
         const apifyClient = clientWithToken(tokenOf(actor));
-        const run = createStartRunFn<T>(
+        const { run, runTask } = createTestRunners<T>(
             apifyClient,
             context,
             async () => {
@@ -146,7 +151,7 @@ export const testActor = <T>(
             },
             actor.syncDelayMs,
         );
-        await fn({ ...context, expect: extendExpect(context.expect), apifyClient, run });
+        await fn({ ...context, expect: extendExpect(context.expect), apifyClient, run, runTask });
     });
 };
 
@@ -179,7 +184,7 @@ export const testServerInterfaceActor = (
 
 export const testTestActor = <T>(
     testName: string,
-    fn: TestFunction<{ run: ReturnType<typeof createStartRunFn<T>> }>,
+    fn: TestFunction<Pick<ReturnType<typeof createTestRunners<T>>, 'run'>>,
 ) => {
     vitestTest(testName, async (context) => {
         const { expect, ...rest } = context;
@@ -243,26 +248,36 @@ const getServerInterface = async (
 };
 
 /**
- * `resolveActor` runs on every `run`, so an ad-hoc Actor is built by the first one and not at all by a test that
- * reuses a run with `runId`.
+ * Resolve the Actor lazily so tests that only reuse existing runs never build an ad-hoc Actor.
  */
-const createStartRunFn = <T>(
+const createTestRunners = <T>(
     apifyClient: ApifyClient,
     testContext: TestContext,
     resolveActor: () => Promise<{ actorId: string; build?: ActorBuild; options?: ActorCallOptions }>,
     syncDelayMs = DATASET_SYNC_DELAY_MS,
 ) => {
-    const { annotate, task } = testContext;
-    return async (runOptions: RunOptions<T> = {}) => {
-        const { input, options, prefilledInput, runId } = runOptions;
+    const loadExistingRun = async (runId: string) => {
+        const run = await apifyClient.run(runId).get();
+        if (!run) throw new Error(`Run with id "${runId}" doesn't exist`);
+        return new RunTestResult(apifyClient, run);
+    };
 
-        if (runId) {
-            const run = await apifyClient.run(runId).get();
-            if (!run) {
-                throw new Error(`Run with id "${runId}" doesn't exist`);
-            }
-            return new RunTestResult(apifyClient, run);
-        }
+    const reportRunAndWaitForSync = async (run: ActorRun, actorFullName: string) => {
+        const { task: vitestTask, annotate } = testContext;
+        await shareRun(apifyClient, run);
+        const runLink = generateRunLink(run);
+        await annotate(`${vitestTask.name} - ${runLink}`, 'run_link');
+        // Vitest's JSON reporter includes task metadata but omits annotations. The CLI reads these fields.
+        Object.assign(vitestTask.meta, { runId: run.id, runLink, actorFullName });
+
+        // waiting for dataset and statistics to sync, the Apify platform is only eventually consistent.
+        await sleep(syncDelayMs);
+
+        return new RunTestResult(apifyClient, run);
+    };
+
+    const run = async ({ input, options, prefilledInput, runId }: RunOptions<T> = {}) => {
+        if (runId) return loadExistingRun(runId);
 
         const { actorId, build: actorConfig, options: actorDefaults } = await resolveActor();
         const build = actorConfig?.buildNumber;
@@ -285,22 +300,36 @@ const createStartRunFn = <T>(
         );
 
         const actorOptions = { timeout, build, log: null, ...actorDefaults, ...options };
-        const run = await actor.call(actorInput, actorOptions);
+        const actorRun = await actor.call(actorInput, actorOptions);
+        return reportRunAndWaitForSync(actorRun, actorConfig?.actorFullName ?? actorId);
+    };
 
-        await shareRun(apifyClient, run);
-        const runLink = generateRunLink(run);
-        await annotate(`${task.name} - ${runLink}`, 'run_link');
-        // @ts-expect-error: `TaskMeta` cannot be retyped
-        task.meta = {
-            runId: run.id,
-            runLink,
-            actorFullName: actorConfig?.actorFullName ?? actorId,
-        };
+    const runTask = async (taskId: string, { input, options, runId }: RunTaskOptions<T> = {}) => {
+        if (runId) return loadExistingRun(runId);
 
-        // waiting for dataset and statistics to sync, the Apify platform is only eventually consistent.
-        await sleep(syncDelayMs);
+        const { actorId, build: actorConfig } = await resolveActor();
+        const task = apifyClient.task(taskId);
+        const [actorInfo, taskInfo] = await Promise.all([apifyClient.actor(actorId).get(), task.get()]);
+        if (!actorInfo) throw new Error(`Cannot find Actor "${actorId}"`);
+        if (!taskInfo) throw new Error(`Task "${taskId}" does not exist or is inaccessible`);
+        if (taskInfo.actId !== actorInfo.id) {
+            throw new Error(`Task "${taskId}" belongs to Actor "${taskInfo.actId}", expected "${actorInfo.id}"`);
+        }
 
-        return new RunTestResult(apifyClient, run);
+        const timeout = Math.min(
+            taskInfo.options?.timeoutSecs ??
+                actorInfo.defaultRunOptions?.timeoutSecs ??
+                DEFAULT_TEST_ACTOR_TIMEOUT_SECS,
+            DEFAULT_TEST_ACTOR_TIMEOUT_SECS,
+        );
+        const taskRun = await task.call(input, { timeout, ...options, build: actorConfig?.buildNumber });
+        return reportRunAndWaitForSync(taskRun, actorConfig?.actorFullName ?? actorId);
+    };
+
+    return {
+        run,
+        /** Start a saved Task with the build under test. The test token must have access to the Task. */
+        runTask,
     };
 };
 
@@ -327,4 +356,4 @@ const generateRunLink = (run: ActorRun | ActorRunListItem): string => {
 
 /** Used for unit testing */
 // eslint-disable-next-line no-underscore-dangle
-export const _private = { createStartRunFn, createFetchServerFn, getServerInterface } as const;
+export const _private = { createTestRunners, createFetchServerFn, getServerInterface } as const;

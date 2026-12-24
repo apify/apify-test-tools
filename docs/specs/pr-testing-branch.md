@@ -137,7 +137,7 @@ Two PRs can't use `apify-test-tools/pr-testing` at once. If PR B pushes before P
 - **To acquire, do nothing:** GitHub starts the job when the group is free. A pending job shows as waiting in the PR's checks.
 - **To release, do nothing:** the group is free when the job ends, however it ends: succeeded, failed, cancelled, or its runner died.
 - **No job is added before the builds start.** The queue is on the job that already finds the affected Actors, publishes and builds, so a run that doesn't collide with another waits for no extra runner.
-- **The group is held for the whole job:** a waiting job gets its runner only once the group frees up, then sets up, checks out the full history, restores the stored builds and finds the affected Actors before it pushes. That's the cost of each handoff, estimated at 20–30 s, to be measured in the spike.
+- **The group is held for the whole job:** a waiting job gets its runner only once the group frees up, then sets up, checks out the full history, restores the stored builds and finds the affected Actors before it pushes. That's the cost of each handoff: 13–18 s from one run releasing the group to the next one having published, measured over four handoffs in the testing repo. The group is then held until the Apify builds finish.
 - **Runs with nothing to build wait too** while another run builds: the group is entered before the job knows whether it has anything to build.
 
 Moving the branch is still a compare-and-swap: a fast-forward-only update, `PATCH /repos/{owner}/{repo}/git/refs/heads/apify-test-tools/pr-testing` with `force: false`, onto a commit whose parent is the tip it fetched (or `POST .../git/refs`, which fails if the branch exists). Inside the queue nothing else moves it, so a rejected update means something outside it did: the run fails and says so, rather than overwriting code another build may be cloning.
@@ -153,8 +153,10 @@ Run: 1234567890/1
 
 ### Alternatives
 
-- **A lock in the branch tip** (apify/apify-test-tools#48): a waiting run polls the holder's jobs every second until its Build step has completed. Each handoff takes about a second, since the waiting run already has its VM, and runs with nothing to build never wait. It costs about 300 more lines of script and tests, `actions: read` on every opted-in caller, and a wait limit of our own.
-- **A separate queued job for the push and the build** (apify/apify-test-tools#58): handoffs are shorter (a runner and a shallow checkout, estimated 10–20 s), runs with nothing to build never wait, and `platformBuild` can be read-only. But every run that builds waits for that extra job's runner, collision or not, before the Apify builds start.
+Both were built and dropped in favour of the queue:
+
+- **A lock in the branch tip:** a waiting run polled the holder's jobs every second until its Build step had completed. Handoffs would take about a second (not measured), since the waiting run already has its VM, and runs with nothing to build never waited. It cost about 300 more lines of script and tests, `actions: read` on every opted-in caller, and a wait limit of our own.
+- **A separate queued job for the push and the build** (apify/apify-test-tools#58): runs with nothing to build never wait, and `platformBuild` can be read-only. But every run that builds waits for that extra job's runner, collision or not, before the Apify builds start.
 
 ## 3. Workflow files: strip `.github` from `apify-test-tools/pr-testing`
 
@@ -221,7 +223,7 @@ With the flag, `build` also fails if:
 Other `build` behaviour:
 
 - The env var sync check stays as it is.
-- With the flag, `build` checks that `origin/<branch>` holds the checked-out code: its tree equals `HEAD`'s, or `HEAD`'s without `.github/`. This is a cheap guard against lock bugs and manual pushes, and needs no trailer parsing.
+- With the flag, `build` checks that `origin/<branch>` holds the checked-out code: its tree equals `HEAD`'s, or `HEAD`'s without `.github/`. This is a cheap guard against queue bugs and manual pushes, and needs no trailer parsing.
 - With the flag, `build` doesn't need `getCurrentBranch`, so a detached HEAD works.
 
 Nothing else changes:
@@ -240,7 +242,7 @@ Once a repo has opted in, every Apify token its CI uses can be a BUILD-only scop
 
 ## 7. Smaller items
 
-- **Rulesets:** `apify-test-tools/pr-testing` needs an exception wherever a ruleset covers all branches, for example to block force pushes or require PRs. `GITHUB_TOKEN` can't bypass a ruleset otherwise.
+- **Rulesets:** `apify-test-tools/pr-testing` needs an exception wherever a ruleset that covers all branches requires PRs or status checks. `GITHUB_TOKEN` can't bypass a ruleset otherwise. Rules that require signed commits or block force pushes need none, see section 3.
 - **Stale-branch cleanup** must skip `apify-test-tools/pr-testing`.
 - **GitHub UI:** collaborators may see a "apify-test-tools/pr-testing had recent pushes — Compare & pull request" banner. It's cosmetic.
 - **Dependabot PRs** run with a read-only token by default. The `permissions:` key in the caller can raise it, but check that in the spike.
@@ -249,10 +251,11 @@ Once a repo has opted in, every Apify token its CI uses can be a BUILD-only scop
 ## Rollout
 
 1. **Spike** in [testing-repo-for-github-actions](https://github.com/apify-store/testing-repo-for-github-actions), the e2e fixture repo:
-    - a BUILD-only token can build and run `delete-old-builds`;
-    - the queue works with three PRs started together (none cancelled) and with a cancelled run, and how long each handoff takes;
-    - the stripped commit builds the same as the PR branch;
-    - a caller that doesn't grant `contents: write` and doesn't set the input still runs as today.
+    - done: three PRs started together all queue, none is cancelled, and each tests its own builds (twice, see section 2 for the times);
+    - done: the published commit is signed and passes the organization's rulesets, and Apify builds from a branch with a slash in its name;
+    - to do: a BUILD-only token can build and run `delete-old-builds`. So far the token was one that can change the Actors;
+    - to do: a run cancelled while it waits, and while it holds the group;
+    - to do: a caller that doesn't grant `contents: write` and doesn't set the input still runs as today.
 2. **CLI**, all additive:
     - `setup-test-version`;
     - `build --source-branch`;

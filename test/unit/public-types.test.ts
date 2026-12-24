@@ -9,6 +9,7 @@ import type {
     OpenInterval,
     RunOptions,
     RunStatus,
+    RunTaskOptions,
     RunTestResult,
     ToFinishWithOptions,
 } from '../../index.js';
@@ -30,6 +31,12 @@ describe('public types', () => {
             ToFinishWithOptions<'actor-start'>
         >();
         expectTypeOf<'SUCCEEDED'>().toExtend<RunStatus>();
+    });
+
+    it('allows partial Task input only at the top level and reserves build selection', () => {
+        type Input = { query: string; filters: { min: number; max: number } };
+        expectTypeOf<RunTaskOptions<Input>['input']>().toEqualTypeOf<Partial<Input> | undefined>();
+        expectTypeOf<NonNullable<RunTaskOptions['options']>>().not.toHaveProperty('build');
     });
 
     it('exports the types of the run options and results', () => {

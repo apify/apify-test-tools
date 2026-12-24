@@ -103,6 +103,7 @@ export const assertEnvVarsMatchDefaultVersion = (
     actorInfo: ApifyClientTypes.Actor,
     defaultVersion: ApifyClientTypes.ActorVersion | undefined,
     versionNumber: string,
+    dryRun = false,
 ) => {
     if (!defaultVersion) {
         throw new Error(
@@ -110,6 +111,12 @@ export const assertEnvVarsMatchDefaultVersion = (
         );
     }
     const version = actorInfo.versions.find((v) => v.versionNumber === versionNumber);
+    if (!version && dryRun) {
+        logger.info(
+            `[DRY RUN][${actorFullName}] Would create version ${versionNumber} before checking its env vars against ` +
+                `default version ${defaultVersion.versionNumber}.`,
+        );
+    }
     const defaultNames = getEnvVarNames(defaultVersion);
     const names = getEnvVarNames(version);
     const missing = defaultNames.filter((name) => !names.includes(name));
@@ -123,7 +130,6 @@ export const assertEnvVarsMatchDefaultVersion = (
     throw new Error(
         `[${actorFullName}] Env vars of version ${versionNumber} are out of sync with default version ` +
             `${defaultVersion.versionNumber} (${differences.join('; ')}). ` +
-            `${version ? '' : `Version ${versionNumber} doesn't exist yet, so create it on the platform first. `}` +
             `Add or remove the env vars in version ${versionNumber} so their names match the default version's.`,
     );
 };
@@ -202,19 +208,34 @@ export class ApifyBuilder {
         versionNumber: string,
         actorVersion: ApifyClientTypes.ActorVersion,
         useCache: boolean,
-        actorInfo?: ApifyClientTypes.Actor,
+        {
+            actorInfo,
+            requireEnvVarsInSync = false,
+        }: { actorInfo?: ApifyClientTypes.Actor; requireEnvVarsInSync?: boolean } = {},
     ): Promise<BuildData> => {
         const actorClient = this.apifyClient.actor(this.actorFullName);
-        const { versions } = actorInfo ?? (await this.getActorInfo());
+        let preparedActorInfo = actorInfo ?? (await this.getActorInfo());
 
-        // Prepare version
-        const versionMissing = !versions.find((version) => version.versionNumber === versionNumber);
+        const versionMissing = !preparedActorInfo.versions.find((version) => version.versionNumber === versionNumber);
+        // Create a missing version first so the env var check can inspect the version returned by the API.
         if (versionMissing) {
-            // create new version
-            await actorClient.versions().create(actorVersion);
-        } else {
-            const version = actorClient.version(versionNumber);
-            await version.update(actorVersion);
+            const createdVersion = await actorClient.versions().create(actorVersion);
+            preparedActorInfo = {
+                ...preparedActorInfo,
+                versions: [...preparedActorInfo.versions, createdVersion],
+            };
+        }
+
+        // Validate env vars before updating an existing version or starting a build.
+        // If this fails, a newly created version remains available for the user to configure its env vars.
+        if (requireEnvVarsInSync) {
+            const { defaultVersion } = resolveDefaultVersion(this.actorFullName, preparedActorInfo);
+            assertEnvVarsMatchDefaultVersion(this.actorFullName, preparedActorInfo, defaultVersion, versionNumber);
+        }
+
+        // Update existing versions only after validation; new versions already have actorVersion from creation.
+        if (!versionMissing) {
+            await actorClient.version(versionNumber).update(actorVersion);
         }
 
         // We also get back actId so the testing actor can both match by actor ID and name
@@ -241,7 +262,13 @@ export class ApifyBuilder {
         {
             actorInfo,
             version,
-        }: { actorInfo?: ApifyClientTypes.Actor; version?: Partial<ApifyClientTypes.ActorVersion> } = {},
+            requireEnvVarsInSync = false,
+        }: {
+            actorInfo?: ApifyClientTypes.Actor;
+            version?: Partial<ApifyClientTypes.ActorVersion>;
+            // See assertEnvVarsMatchDefaultVersion
+            requireEnvVarsInSync?: boolean;
+        } = {},
     ): Promise<BuildData> => {
         const { key, url } = await this.uploadSourceZip(LOCAL_SOURCE_VERSION_NUMBER, zip, actorInfo);
         const actorVersion = {
@@ -254,12 +281,10 @@ export class ApifyBuilder {
         try {
             for (let attempt = 1; ; attempt++) {
                 // Only the first attempt can trust the caller's `actorInfo`: after it the version surely exists.
-                const buildData = await this.createVersionAndBuild(
-                    LOCAL_SOURCE_VERSION_NUMBER,
-                    actorVersion,
-                    false,
-                    attempt === 1 ? actorInfo : undefined,
-                );
+                const buildData = await this.createVersionAndBuild(LOCAL_SOURCE_VERSION_NUMBER, actorVersion, false, {
+                    actorInfo: attempt === 1 ? actorInfo : undefined,
+                    requireEnvVarsInSync,
+                });
                 const build = (await this.apifyClient.build(buildData.buildId).get()) as
                     | { actVersion?: { tarballUrl?: string } }
                     | undefined;
@@ -516,12 +541,13 @@ export const runBuilds = async ({
             }
             const targetVersionNumber =
                 versionNumber === DEFAULT_VERSION_KEYWORD ? defaultVersionNumber : versionNumber;
-            if (requireEnvVarsInSync) {
+            if (requireEnvVarsInSync && dryRun) {
                 assertEnvVarsMatchDefaultVersion(
                     actorConfig.actorFullName,
                     actorInfo,
                     defaultVersion,
                     targetVersionNumber,
+                    true,
                 );
             }
 
@@ -539,7 +565,7 @@ export const runBuilds = async ({
         }),
     );
 
-    // Everything above only reads, so a dry run has checked what the real run would, short of writing
+    // Dry runs treat missing versions as having no env vars and report their planned creation.
     if (dryRun) {
         logger.info('[DRY RUN] Would build:');
         const builds = buildConfigs.map((buildConfig) => ({
@@ -566,7 +592,10 @@ export const runBuilds = async ({
             sourceType: ActorSourceType.GitRepo,
         };
         // Always with the Docker cache: CI always asked for it, and a clean build can still be started on the platform
-        return builder.createVersionAndBuild(buildConfig.versionNumber, actorVersion, true, buildConfig.actorInfo);
+        return builder.createVersionAndBuild(buildConfig.versionNumber, actorVersion, true, {
+            actorInfo: buildConfig.actorInfo,
+            requireEnvVarsInSync,
+        });
     });
 };
 

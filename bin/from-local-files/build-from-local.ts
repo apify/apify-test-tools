@@ -32,13 +32,14 @@ export const runBuildsFromLocal = async ({
     const preparedBuilds = await Promise.all(
         actorConfigs.map(async (actorConfig) => {
             const actorInfo = await ApifyBuilder.fromActorConfig(actorConfig).getActorInfo();
-            if (requireEnvVarsInSync) {
+            if (requireEnvVarsInSync && dryRun) {
                 const { defaultVersion } = resolveDefaultVersion(actorConfig.actorFullName, actorInfo);
                 assertEnvVarsMatchDefaultVersion(
                     actorConfig.actorFullName,
                     actorInfo,
                     defaultVersion,
                     LOCAL_SOURCE_VERSION_NUMBER,
+                    true,
                 );
             }
             const files = await ActorSource.actor(actorConfig).files();
@@ -72,6 +73,6 @@ export const runBuildsFromLocal = async ({
 
     return runAndSummarizeBuilds(actorConfigs, 'LOCAL BUILDS', async (actorConfig, builder) => {
         const { actorInfo, zipBuffer } = preparedByActorFullName.get(actorConfig.actorFullName)!;
-        return builder.buildFromLocalSource(zipBuffer, { actorInfo });
+        return builder.buildFromLocalSource(zipBuffer, { actorInfo, requireEnvVarsInSync });
     });
 };

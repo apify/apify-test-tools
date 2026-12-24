@@ -80,7 +80,12 @@ export const parseBuildInput = (raw: string) =>
  * The builds `build` and `build-from-local` print fit, and so does `get-actor-configs`, whose other fields are ignored.
  * A dry-run plan is an object on purpose, so it is rejected here rather than tested as if it were built.
  */
-const testTargetsSchema = z.array(testTargetSchema);
+const testTargetsSchema = z.array(
+    testTargetSchema.extend({
+        // From `build --wait-until docker-build`: the build was still running, so `test` waits for it first
+        finished: z.literal(false).optional(),
+    }),
+);
 
 export type TestTarget = z.infer<typeof testTargetsSchema>[number];
 

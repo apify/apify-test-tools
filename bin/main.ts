@@ -7,7 +7,7 @@ import yargs, { type Options } from 'yargs';
 import { hideBin } from 'yargs/helpers';
 
 import { getAffectedActors } from './affected-actors.js';
-import { buildOrReuseActors, DEFAULT_VERSION_KEYWORD, deleteOldBuilds } from './build.js';
+import { buildOrReuseActors, DEFAULT_VERSION_KEYWORD, deleteOldBuilds, WAIT_UNTIL_CHOICES } from './build.js';
 import { runBuildsFromLocal } from './from-local-files/build-from-local.js';
 import { logger, logLevels } from './logger.js';
 import { notify, notifyOnChoices } from './notify.js';
@@ -91,6 +91,14 @@ const buildOptions = {
             }
             return value;
         },
+    },
+    'wait-until': {
+        choices: WAIT_UNTIL_CHOICES,
+        default: 'finished' as const,
+        describe:
+            'finished: wait for the builds to succeed. docker-build: return once each new build has cloned the ' +
+            'source, passed the actor.json and schema checks and started its Docker build, e.g. to free a shared ' +
+            '--source-branch sooner; `test` then waits for the builds to finish',
     },
 } as const satisfies Record<string, Options>;
 
@@ -259,6 +267,7 @@ await yargs()
                 sourceBranch: args.sourceBranch,
                 dryRun: args.dryRun,
                 requireEnvVarsInSync: args.requireEnvVarsInSync,
+                waitUntil: args.waitUntil,
             });
             writeJson(builds);
         },

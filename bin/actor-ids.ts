@@ -9,6 +9,9 @@ interface WithTestTokensOptions {
     env?: NodeJS.ProcessEnv;
 }
 
+/** A target as `test` read it, with the env var its tests run with */
+export type TargetWithToken = TestTarget & Pick<ActorBuild, 'testTokenEnvVar'>;
+
 /**
  * Hands each target the env var its tests run with, from the config.
  *
@@ -18,8 +21,8 @@ interface WithTestTokensOptions {
 export const withTestTokens = (
     targets: TestTarget[],
     { testTokenEnvVars, env = process.env }: WithTestTokensOptions,
-): ActorBuild[] => {
-    const resolved = targets.map((target): ActorBuild => {
+): TargetWithToken[] => {
+    const resolved = targets.map((target): TargetWithToken => {
         const testTokenEnvVar = testTokenEnvVars.get(target.actorFullName);
         return { ...target, ...(testTokenEnvVar && { testTokenEnvVar }) };
     });

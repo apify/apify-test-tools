@@ -223,13 +223,14 @@ Other fields are ignored, and every Actor must be in the config. An empty `actor
 into a successful run that built nothing. In GitHub Actions, give such a step `shell: bash` so the pipe also fails on
 its own (the default shell has no `pipefail`).
 
-| Flag                         | Default             | Meaning                                                                                                                                     |
-| ---------------------------- | ------------------- | ------------------------------------------------------------------------------------------------------------------------------------------- |
-| `--version-number`           | required            | Version to build, as `<major>.<minor>` like `0.99`, or `default` for each Actor's default version (the one its default build tag points to) |
-| `--repo-url`                 | the `origin` remote | Repository to build from, see [Repository check](#repository-check)                                                                         |
-| `--source-branch`            | the checked-out one | Branch to build from, see [Building from a fixed branch](#building-from-a-fixed-branch---source-branch)                                     |
-| `--require-env-vars-in-sync` | `false`             | Fail unless the built version's env var names match the default version's, see [Env var check](#env-var-check)                              |
-| `--dry-run`                  | `false`             | See [Dry runs](#dry-runs---dry-run)                                                                                                         |
+| Flag                         | Default             | Meaning                                                                                                                                       |
+| ---------------------------- | ------------------- | --------------------------------------------------------------------------------------------------------------------------------------------- |
+| `--version-number`           | required            | Version to build, as `<major>.<minor>` like `0.99`, or `default` for each Actor's default version (the one its default build tag points to)   |
+| `--repo-url`                 | the `origin` remote | Repository to build from, see [Repository check](#repository-check)                                                                           |
+| `--source-branch`            | the checked-out one | Branch to build from, see [Building from a fixed branch](#building-from-a-fixed-branch---source-branch)                                       |
+| `--require-env-vars-in-sync` | `false`             | Fail unless the built version's env var names match the default version's, see [Env var check](#env-var-check)                                |
+| `--wait-until`               | `finished`          | `finished` or `docker-build`, see [Returning once the Docker builds start](#returning-once-the-docker-builds-start---wait-until-docker-build) |
+| `--dry-run`                  | `false`             | See [Dry runs](#dry-runs---dry-run)                                                                                                           |
 
 The output is the build array the library reads from `ACTOR_BUILDS`. A reused default build is the Actor's name alone:
 
@@ -289,6 +290,33 @@ The CLI leaves the check off by default, so a one-off build (for example, of a d
   it would go to users.
 
 With these, a detached `HEAD` is fine.
+
+Each build must also clone the commit `origin/<branch>` was at when `build` started. `build` reads it from the build's
+log (`Cloned commit ID: <sha>`). Another commit means something else changed the branch in between, and `build` fails.
+A build that succeeds without logging the commit only gets a warning.
+
+### Returning once the Docker builds start (`--wait-until docker-build`)
+
+By default `build` returns once every build it started has succeeded. With `--wait-until docker-build`, it returns as
+soon as each of them has started its Docker build (`Building container image` in the build log). By then the build has
+cloned its source, checked as above with `--source-branch`, and the platform has checked its `actor.json` and schemas.
+So a build that fails on those, usually within seconds, still fails `build`. The builds go on, and `build` prints them
+with `"finished": false`:
+
+```json
+[
+    {
+        "buildId": "...",
+        "actorRawId": "...",
+        "buildNumber": "...",
+        "actorFullName": "john.doe/my-actor",
+        "finished": false
+    }
+]
+```
+
+[`test`](#running-tests-test) waits for those builds to succeed before it runs any test. The PR workflow uses this
+to keep `apify-test-tools/pr-testing` to itself only while the builds clone it, so the next PR waits less.
 
 ## Build from local source (`build-from-local`)
 
@@ -392,6 +420,10 @@ is an error, as with `build`.
 Each Actor's tests run with its test token, the environment variable named by its `testTokenEnvVar`. `test` reads the
 config for it, so the config file must exist. An Actor that isn't in the config, or whose token isn't set, gets a
 warning, and only its own tests fail.
+
+A build listed with `"finished": false`, as [`build --wait-until docker-build`](#returning-once-the-docker-builds-start---wait-until-docker-build)
+prints them, is waited for first, with the Actor's test token. If one doesn't succeed, or the token is missing or can't
+read the build, no test runs and the report fails with the reason.
 
 `test` passes the Actors to Vitest as `ACTOR_BUILDS`, each with its `testTokenEnvVar`, replacing any `ACTOR_BUILDS` in
 its own environment. It needs `vitest` installed in the repository, and fails if the repository has `@apify/test-tools`

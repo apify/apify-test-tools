@@ -100,14 +100,16 @@ platformBuild  (caller's grant; no dependency code; concurrency group apify-test
   restore stored builds (read only)
   find affected Actors
   publish to pr-testing                          <- the only step with GITHUB_TOKEN; skipped when nothing needs building
-  Build                                          <- Apify BUILD token; the group is free once the job ends
+  Build                                          <- Apify BUILD token; ends once every build has cloned pr-testing and
+                                                    started its Docker build (build --wait-until docker-build). The
+                                                    job, and with it the group, ends right after
   outputs: the builds, the commit they were built from
 
 platformTest   (contents: read; needs platformBuild, runs and fails if it failed)
   setup: checkout of that commit
   restore stored builds
   install dependencies (npm ci / pnpm install)   <- the first time any dependency code runs, on another VM
-  test                                           <- tests run on build IDs, so they don't hold the group
+  test                                           <- waits for the builds with the test tokens, then tests on build IDs
   store last validated commit
 ```
 
@@ -137,8 +139,12 @@ Two PRs can't use `apify-test-tools/pr-testing` at once. If PR B pushes before P
 - **To acquire, do nothing:** GitHub starts the job when the group is free. A pending job shows as waiting in the PR's checks.
 - **To release, do nothing:** the group is free when the job ends, however it ends: succeeded, failed, cancelled, or its runner died.
 - **No job is added before the builds start.** The queue is on the job that already finds the affected Actors, publishes and builds, so a run that doesn't collide with another waits for no extra runner.
-- **The group is held for the whole job:** a waiting job gets its runner only once the group frees up, then sets up, checks out the full history, restores the stored builds and finds the affected Actors before it pushes. That's the cost of each handoff: 13–18 s from one run releasing the group to the next one having published, measured over four handoffs in the testing repo. The group is then held until the Apify builds finish.
+- **The group is held for the whole job:** a waiting job gets its runner only once the group frees up, then sets up, checks out the full history, restores the stored builds and finds the affected Actors before it pushes. That's the cost of each handoff: 13–18 s from one run releasing the group to the next one having published, measured over four handoffs in the testing repo. The group is then held until every Apify build has started its Docker build, see below.
 - **Runs with nothing to build wait too** while another run builds: the group is entered before the job knows whether it has anything to build.
+
+**The group doesn't wait for the builds to finish.** A build needs `apify-test-tools/pr-testing` only until it has cloned it. So `build --wait-until docker-build` returns once every build has started its Docker build, which ends the job. That is just past the clone, and lets the platform's `actor.json` and schema checks still fail the Build step. The builds go on while `platformTest` starts and installs the dependencies, and its Test step waits for them.
+
+**Each build is checked against the commit it cloned.** The build's log names it (`Cloned commit ID: <sha>`), and `build` fails if it isn't the commit the run published. So if something outside the queue moved the branch, the run fails instead of testing the wrong code.
 
 Moving the branch is still a compare-and-swap: a fast-forward-only update, `PATCH /repos/{owner}/{repo}/git/refs/heads/apify-test-tools/pr-testing` with `force: false`, onto a commit whose parent is the tip it fetched (or `POST .../git/refs`, which fails if the branch exists). Inside the queue nothing else moves it, so a rejected update means something outside it did: the run fails and says so, rather than overwriting code another build may be cloning.
 

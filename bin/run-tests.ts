@@ -5,7 +5,10 @@ import path from 'node:path';
 import process from 'node:process';
 import { createInterface } from 'node:readline';
 
-import { withTestTokens } from './actor-ids.js';
+import { ApifyClient } from 'apify-client';
+
+import { type TargetWithToken, withTestTokens } from './actor-ids.js';
+import { waitForBuildToSucceed } from './build-progress.js';
 import { assertSupportedLib, findPackageDir, readPackageJson } from './lib-compat.js';
 import { logger } from './logger.js';
 import type { TestTarget } from './stdin-input.js';
@@ -55,6 +58,32 @@ const resolveVitestFilters = async (testFilesGlob: string, cwd: string): Promise
     return paths.map((filePath) => path.join(root, filePath));
 };
 
+/**
+ * Waits for the builds `build --wait-until docker-build` printed before they finished, each with the token its tests run
+ * with, the only one this step has. Throws when one doesn't succeed.
+ */
+export const waitForUnfinishedBuilds = async (
+    targets: TargetWithToken[],
+    env: NodeJS.ProcessEnv = process.env,
+): Promise<void> => {
+    const unfinished = targets.filter(({ finished, buildId }) => finished === false && buildId);
+    await Promise.all(
+        unfinished.map(async ({ actorFullName, buildId, buildNumber, testTokenEnvVar }) => {
+            const token = testTokenEnvVar && env[testTokenEnvVar];
+            if (!token) {
+                throw new Error(
+                    `[${actorFullName}]: Can't wait for build ${buildNumber} to finish: the Actor has no test token set.`,
+                );
+            }
+            await waitForBuildToSucceed(new ApifyClient({ token }).build(buildId!), {
+                actorFullName,
+                buildId: buildId!,
+                buildNumber: buildNumber ?? buildId!,
+            });
+        }),
+    );
+};
+
 interface RunTestsOptions {
     /** Glob from the repo root (`cwd`) of the test files to run, e.g. `test/platform/**` */
     testFilesGlob: string;
@@ -83,7 +112,16 @@ export const runTests = async ({
     await assertSupportedLib(cwd);
     const vitestFilters = await resolveVitestFilters(testFilesGlob, cwd);
     // Each Actor's tests run with the token the config names for it
-    const actorBuilds = withTestTokens(targets, { testTokenEnvVars: await readTestTokenEnvVars() });
+    const targetsWithTokens = withTestTokens(targets, { testTokenEnvVars: await readTestTokenEnvVars() });
+    try {
+        await waitForUnfinishedBuilds(targetsWithTokens);
+    } catch (error) {
+        const report = failedRunReport((error as Error).message);
+        logTestReport(report);
+        return report;
+    }
+    // Only `test` needs to know which builds were still running
+    const actorBuilds = targetsWithTokens.map(({ finished: _finished, ...target }) => target);
 
     const tempDir = vitestOutputFile ? null : await fs.mkdtemp(path.join(os.tmpdir(), 'apify-test-tools-'));
     const outputFile = path.resolve(cwd, vitestOutputFile ?? path.join(tempDir!, 'vitest-report.json'));

@@ -1,14 +1,22 @@
 name: Move major version tag
 
-# Consumer repos track a floating major tag (`...@workflows-v0`), not `master`. This workflow is what
+# Consumer repos track a floating major tag (`...@workflows-v1`), not `master`. This workflow is what
 # ships: it moves that tag forward. The workflows and the CLI they call (bundled in .github/cli/)
 # live in the same commit, so whatever the tag points at is consistent on its own.
 
 on:
+    # Manual rollback or retry, using the same validation as the automatic publisher.
+    workflow_dispatch:
+        inputs:
+            ref:
+                description: Full commit SHA in master's history. Defaults to the triggering master commit.
+                required: false
+                type: string
+                default: ''
     workflow_call:
         inputs:
             ref:
-                description: Commit to move the tag to. Defaults to the commit that triggered the caller.
+                description: Full commit SHA in master's history. Defaults to the triggering master commit.
                 type: string
                 default: ''
 
@@ -22,38 +30,58 @@ concurrency:
 jobs:
     move_major_tag:
         name: Move major version tag
+        # Both automatic and manual publishing must run from protected master.
+        if: ${{ github.ref == 'refs/heads/master' && github.ref_protected }}
         runs-on: ubuntu-latest
         permissions:
             contents: write
         env:
             # The major version consumers pin, e.g.
-            # `uses: apify/apify-test-tools/.github/workflows/public_pr-build-test.yaml@workflows-v0`.
+            # `uses: apify/apify-test-tools/.github/workflows/public_pr-build-test.yaml@workflows-v1`.
             # Bump this only for a breaking change to a workflow's inputs, secrets or behaviour.
             # The previous tag then stops moving and keeps working, so repos migrate when they get
             # to it instead of all at once.
             #
             # This tracks the workflows' own contract, not the npm package version — the two move
-            # independently by design, so this is expected to outlive the package reaching 1.0.
+            # independently by design.
             #
-            # Deliberately not a bare `v0`. The package releases as `v0.9.0`, `v0.8.6` and so on, and
+            # Deliberately not a bare `v1`. The package releases as `v1.0.0`, `v1.2.3` and so on, and
             # a bare major tag sits in that same namespace: git-cliff hard-errors on it
             # ("unexpected character 'v' while parsing major version number") and only skips it
             # because apify/actions ships `tag_pattern = "v[0-9]+\\."`, whose trailing dot excludes
             # it. Depending on a regex in another repo to keep releases working is not a dependency
-            # worth having, and `v1` beside a package `v1.0.0` would be worse still.
+            # worth having, and a `v1` tag beside a package release `v1.0.0` would be confusing too.
             #
             # The workflows load this repo with `$/`, so they never name the tag. Only the usage
             # examples in the workflows, README and docs do: update them by hand when bumping it.
-            MAJOR_TAG: workflows-v0
+            MAJOR_TAG: workflows-v1
         steps:
             - name: Checkout repository
               uses: actions/checkout@v6
               with:
-                  ref: ${{ inputs.ref || github.sha }}
+                  ref: refs/heads/master
+                  fetch-depth: 0
+
+            - name: Validate target commit
+              id: target
+              env:
+                  TARGET_REF: ${{ inputs.ref || github.sha }}
+              shell: bash
+              run: |
+                  if [[ ! "$TARGET_REF" =~ ^[0-9a-f]{40}$ ]]; then
+                      echo "::error::The target must be a full commit SHA from master's history."
+                      exit 1
+                  fi
+                  TARGET_SHA="$(git rev-parse --verify --end-of-options "${TARGET_REF}^{commit}")"
+                  if ! git merge-base --is-ancestor "$TARGET_SHA" refs/remotes/origin/master; then
+                      echo "::error::The target commit is not in master's history."
+                      exit 1
+                  fi
+                  echo "sha=$TARGET_SHA" >> "$GITHUB_OUTPUT"
 
             - name: Move tag
               env:
-                  TARGET_SHA: ${{ inputs.ref || github.sha }}
+                  TARGET_SHA: ${{ steps.target.outputs.sha }}
               run: |
                   git tag -f "$MAJOR_TAG" "$TARGET_SHA"
                   git push -f origin "refs/tags/$MAJOR_TAG"

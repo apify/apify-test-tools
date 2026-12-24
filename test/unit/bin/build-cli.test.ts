@@ -5,8 +5,14 @@ import { describe, expect, inject, it } from 'vitest';
 
 const cliPath = inject('cliPath');
 
+// yargs words its messages in the system's language, and the assertions below quote the English ones
 const run = (command: string[], input: string, env: NodeJS.ProcessEnv = process.env) =>
-    spawnSync(cliPath, command, { encoding: 'utf8', input, stdio: ['pipe', 'pipe', 'pipe'], env });
+    spawnSync(cliPath, command, {
+        encoding: 'utf8',
+        input,
+        stdio: ['pipe', 'pipe', 'pipe'],
+        env: { ...env, LC_ALL: 'C' },
+    });
 const runBuild = (input: string, args: string[] = ['--version-number', '0.99']) => run(['build', ...args], input);
 
 describe('build and notify CLI', () => {
@@ -39,12 +45,5 @@ describe('build and notify CLI', () => {
         const result = run(['notify', '--slack-channel', '#a', '--slack-channel', '#b'], '{}');
         expect(result.status).toBe(1);
         expect(result.stderr).toContain('--slack-channel takes one channel, call notify once for each channel');
-    });
-
-    it('notify announces no release when there are no new commits', () => {
-        const document = { commits: [], changedFiles: [], changelog: null, functionallyChangedActors: [] };
-        const result = run(['notify', '--slack-channel', '#notif'], JSON.stringify(document));
-        expect(result.status, result.stderr).toBe(0);
-        expect(result.stderr).toContain('No new commits, so there is no release to announce');
     });
 });

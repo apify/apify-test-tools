@@ -33,7 +33,9 @@ afterEach(async () => {
     await fs.rm(fixture, { recursive: true, force: true });
 });
 
-describe('Git filename handling', () => {
+// A hook of a linked worktree runs with `GIT_DIR` set, which makes Git answer for the whole repository instead of
+// the fixture directory these tests query. The pre-commit hook runs the suite, so it could never pass there.
+describe.skipIf(process.env.GIT_DIR !== undefined)('Git filename handling', () => {
     it('lists unusual filenames exactly, including ignored files', async () => {
         expect(new Set(await listRepoFilePaths(fixture, fixture))).toEqual(
             new Set(['.gitignore', ...filenames, ...filenames.map((name) => `ignored/${name}`)]),

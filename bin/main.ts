@@ -8,7 +8,7 @@ import { hideBin } from 'yargs/helpers';
 
 import { getAffectedActors } from './affected-actors.js';
 import { buildOrReuseActors, DEFAULT_VERSION_KEYWORD, deleteOldBuilds } from './build.js';
-import { runBuildsFromLocal } from './build-from-local.js';
+import { runBuildsFromLocal } from './from-local-files/build-from-local.js';
 import { logger, logLevels } from './logger.js';
 import { notify, notifyOnChoices } from './notify.js';
 import { writeJson } from './output.js';
@@ -168,7 +168,7 @@ const globalOptions = {
 } as const satisfies Record<string, Options>;
 
 await yargs()
-    .scriptName('public-actors-utils')
+    .scriptName('apify-test-tools')
     .options(globalOptions)
     .middleware(middlewares)
     .command(
@@ -261,7 +261,7 @@ await yargs()
             await deleteOldBuilds(actorConfigs, { dryRun });
         },
     )
-    .strictCommands()
+    .strict()
     .demandCommand(1, 'Command is required')
     .fail((msg, err, yargsInstance) => {
         // Errors thrown from a command handler (e.g. an unknown actor passed to --actors/--ignore,

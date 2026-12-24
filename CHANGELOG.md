@@ -3,7 +3,40 @@
 All notable changes to this project will be documented in this file.
 
 <!-- git-cliff-unreleased-start -->
-## 0.11.1 - **not yet released**
+## 1.0.2 - **not yet released**
+
+### 🚀 Features
+
+- Ad-hoc Actors built from repository files in `testActor` ([#31](https://github.com/apify/apify-test-tools/pull/31)) ([7ecb237](https://github.com/apify/apify-test-tools/commit/7ecb23790920964655dfede3f58358c18a703a51)) by [@metalwarrior665](https://github.com/metalwarrior665), closes [#38](https://github.com/apify/apify-test-tools/issues/38)
+- Tag workflow only accepts commits off of master, removed redundant workflow ([#56](https://github.com/apify/apify-test-tools/pull/56)) ([7f8b5c9](https://github.com/apify/apify-test-tools/commit/7f8b5c93627c34f426e31e8791a25303302e8ed7)) by [@JuanGalilea](https://github.com/JuanGalilea)
+- **workflows:** Build before installing dependencies, catch env hijacking, read-only tokens ([#50](https://github.com/apify/apify-test-tools/pull/50)) ([139706f](https://github.com/apify/apify-test-tools/commit/139706fbf7b657f77bc995686bf8cba28d4b3686)) by [@metalwarrior665](https://github.com/metalwarrior665)
+- RunTask within testActor ([#66](https://github.com/apify/apify-test-tools/pull/66)) ([9e4ccae](https://github.com/apify/apify-test-tools/commit/9e4ccaed7dfceaa75cc8c3ea5c63943c538effcc)) by [@JuanGalilea](https://github.com/JuanGalilea)
+- Expose built actors and ids on test ([#65](https://github.com/apify/apify-test-tools/pull/65)) ([846fc01](https://github.com/apify/apify-test-tools/commit/846fc01edee61a72ee44c301ae2dd8a33edb9935)) by [@JuanGalilea](https://github.com/JuanGalilea)
+
+### 🐛 Bug Fixes
+
+- **lib:** Export the public API&#x27;s types from the package root ([#55](https://github.com/apify/apify-test-tools/pull/55)) ([ba49554](https://github.com/apify/apify-test-tools/commit/ba49554cd7f4a55d701feacde062a4c4e32acced)) by [@metalwarrior665](https://github.com/metalwarrior665)
+
+
+<!-- git-cliff-unreleased-end -->
+## [1.0.1](https://github.com/apify/apify-test-tools/releases/tag/v1.0.1) (2026-12-11)
+
+### 🚀 Features
+
+- **pagerDuty:** Incident raising&#x2F;resolution off of e2e (#275) ([4973570](https://github.com/apify/apify-test-tools/commit/497357009e2d065237f2c4561e0723ea994003ff)) by [@JuanGalilea](https://github.com/JuanGalilea)
+- **lib:** Share test runs with anyone who has their link (#278) ([fe9efc3](https://github.com/apify/apify-test-tools/commit/fe9efc3db7a8c13846889d0d1065e440cdbcf5cb)) by [@metalwarrior665](https://github.com/metalwarrior665)
+
+### 🐛 Bug Fixes
+
+- **workflows:** Load the review prompt through a $&#x2F; action ([e4acf09](https://github.com/apify/apify-test-tools/commit/e4acf094cd549f31368f2ad8606084927efe920c)) by [@artogahr](https://github.com/artogahr)
+- Wait for `chargedEventCounts` in `toFinishWith` ([#34](https://github.com/apify/apify-test-tools/pull/34)) ([39df6d5](https://github.com/apify/apify-test-tools/commit/39df6d539f25c54e5d73354c522e39627dbfdbcf)) by [@metalwarrior665](https://github.com/metalwarrior665)
+
+### Debug
+
+- Add comment for manual stable release workflow ([#46](https://github.com/apify/apify-test-tools/pull/46)) ([ae287be](https://github.com/apify/apify-test-tools/commit/ae287be028dff78a7f89c3ca81fce8ad77bf3875)) by [@metalwarrior665](https://github.com/metalwarrior665)
+
+
+## [1.0.0](https://github.com/apify/apify-test-tools/releases/tag/v1.0.0) (2026-12-07)
 
 ### 🚀 Features
 
@@ -13,6 +46,7 @@ All notable changes to this project will be documented in this file.
 - **workflows:** Record who humanizes new investigate-and-fix issues ([#253](https://github.com/apify/apify-test-tools/pull/253)) ([7df9c6f](https://github.com/apify/apify-test-tools/commit/7df9c6f3b6adbed5ffc8acbc40e0245373433c58)) by [@poshengchiang](https://github.com/poshengchiang)
 - Target standby builds directly with X-Actor-Build ([#233](https://github.com/apify/apify-test-tools/pull/233)) ([5fb376f](https://github.com/apify/apify-test-tools/commit/5fb376fe60dadbe5bbb3e9505e60badb8bfc9b71)) by [@JuanGalilea](https://github.com/JuanGalilea)
 - **lib:** Rename standby to server interface ([#263](https://github.com/apify/apify-test-tools/pull/263)) ([dcfce8e](https://github.com/apify/apify-test-tools/commit/dcfce8e8d246929ab1af0dcd925ce57152169928)) by [@metalwarrior665](https://github.com/metalwarrior665)
+- [**breaking**] V1 transition ([#252](https://github.com/apify/apify-test-tools/pull/252)) ([2524ebf](https://github.com/apify/apify-test-tools/commit/2524ebfad2ae22db78d048cfa0e11a9d3e08f5e4)) by [@metalwarrior665](https://github.com/metalwarrior665), closes [#35](https://github.com/apify/apify-test-tools/issues/35), [#44](https://github.com/apify/apify-test-tools/issues/44), [#111](https://github.com/apify/apify-test-tools/issues/111), [#149](https://github.com/apify/apify-test-tools/issues/149)
 
 ### 🐛 Bug Fixes
 
@@ -22,7 +56,6 @@ All notable changes to this project will be documented in this file.
 - **get-affected-actors:** Match file entries in overrideActorContext ([#259](https://github.com/apify/apify-test-tools/pull/259)) ([416c022](https://github.com/apify/apify-test-tools/commit/416c022d4082c4a7cf89ca50787fa58e4af90843)) by [@harshmaur](https://github.com/harshmaur), closes [#257](https://github.com/apify/apify-test-tools/issues/257)
 
 
-<!-- git-cliff-unreleased-end -->
 ## [0.11.0](https://github.com/apify/apify-test-tools/releases/tag/v0.11.0) (2026-11-10)
 
 ### 🚀 Features

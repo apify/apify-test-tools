@@ -7,6 +7,14 @@ on:
                 description: Months without activity before warning issue owners (one month = 30 days). Issues close 30 days after the warning.
                 type: number
                 default: 6
+            comment-postfix:
+                description: Postfix message to include in the stale warning comment.
+                type: string
+                default: ''
+        secrets:
+            STALE_ISSUES_TOKEN:
+                description: Optional PAT with repository Issues write and organization Members read permissions for team mentions in comment-postfix. Defaults to GITHUB_TOKEN.
+                required: false
 
 jobs:
     staleIssues:
@@ -37,6 +45,7 @@ jobs:
             - name: Warn and close stale issues
               uses: actions/stale@v11
               with:
+                  repo-token: ${{ secrets.STALE_ISSUES_TOKEN || secrets.GITHUB_TOKEN }}
                   days-before-issue-stale: ${{ steps.threshold.outputs.result }}
                   days-before-issue-close: 30
                   days-before-pr-stale: ${{ steps.threshold.outputs.result }}
@@ -45,6 +54,7 @@ jobs:
                   stale-issue-message: >-
                       This issue has had no activity for ${{ inputs.stale-months }} month(s).
                       It will be closed as not planned in 30 days unless it is updated or commented on.
+                      ${{ inputs.comment-postfix }}
                   close-issue-message: Closed as not planned after 30 days without activity following the stale warning.
                   close-issue-reason: not_planned
                   remove-stale-when-updated: true

@@ -9,12 +9,14 @@ on:
                 default: ''
                 required: false
         # Every secret is optional. The ones this workflow reads are declared by name. The secrets that
-        # apify-test-tools.config.json names (each Actor's `tokenEnvVar`) differ per repo, so they
+        # apify-test-tools.config.json names (each Actor's `buildTokenEnvVar`) differ per repo, so they
         # come packed in CONFIG_SECRETS. See the Secrets section of docs/workflows.md.
         secrets:
             NPM_TOKEN:
                 required: false
-                description: Read-only token for installing private npm packages.
+                description: >-
+                    Unused: this workflow installs no dependencies, since every step runs the bundled CLI. Kept so
+                    callers that pass it don't fail.
             SLACK_BOT_TOKEN:
                 required: false
                 description: Slack token for announcing releases.
@@ -22,7 +24,7 @@ on:
                 required: false
                 description: >-
                     JSON object of the secrets apify-test-tools.config.json names, secret name -> value.
-                    Today that is each Actor's `tokenEnvVar`. Passing `toJSON(secrets)` works too, only
+                    Today that is each Actor's `buildTokenEnvVar`. Passing `toJSON(secrets)` works too, only
                     the names the config declares are used.
 
 jobs:
@@ -33,14 +35,19 @@ jobs:
             !contains(github.event.head_commit.message, '[skip platform-test]')
 
         runs-on: ubuntu-latest
+        # Only reads the repository. Without this the job gets whatever the caller's token can do, which can be
+        # write access to everything
+        permissions:
+            contents: read
         steps:
-            - name: Setup repository and dependencies
+            # No dependencies are installed: every step runs the bundled CLI, so no install script ever shares the
+            # job with the build tokens or the Slack token
+            - name: Setup repository
               id: setup
               # `$/` loads the action from this repo at the commit this workflow was called at, so a caller
               # pinned to a SHA or a branch gets that commit's action and CLI, not whatever the major tag is on.
-              uses: $/.github/actions/checkout-restore-dependencies
+              uses: $/.github/actions/setup
               with:
-                  npm-token: ${{ secrets.NPM_TOKEN }}
                   config-secrets: ${{ secrets.CONFIG_SECRETS }}
 
             # --since is the last commit that is already released: the push's "before" commit.
@@ -60,7 +67,7 @@ jobs:
               # bash rather than the default shell, for pipefail
               shell: bash
               env:
-                  WORKFLOW_SECRETS: ${{ toJSON(secrets) }}
+                  CONFIG_SECRETS: ${{ secrets.CONFIG_SECRETS }}
               run: |
                   jq '{ actors: (.functionallyChangedActors + .cosmeticallyChangedActors) }' affected.json \
                     | node "${{ steps.setup.outputs.scripts-path }}/run-with-apify-tokens.mjs" --tokens build \
@@ -78,7 +85,7 @@ jobs:
 
             - name: Delete old builds
               env:
-                  WORKFLOW_SECRETS: ${{ toJSON(secrets) }}
+                  CONFIG_SECRETS: ${{ secrets.CONFIG_SECRETS }}
               run: |
                   node "${{ steps.setup.outputs.scripts-path }}/run-with-apify-tokens.mjs" --tokens build \
                     apify-test-tools delete-old-builds

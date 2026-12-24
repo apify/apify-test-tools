@@ -16,7 +16,7 @@ import {
     resolveDefaultVersion,
     runBuilds,
 } from '../../../bin/build.js';
-import { runBuildsFromLocal } from '../../../bin/build-from-local.js';
+import { runBuildsFromLocal } from '../../../bin/from-local-files/build-from-local.js';
 import * as Git from '../../../bin/git.js';
 import { logger } from '../../../bin/logger.js';
 import type { ActorConfig } from '../../../bin/types.js';
@@ -220,7 +220,7 @@ describe('build execution and dry run', () => {
         actorConfig = {
             actorFullName: ACTOR,
             folder: new ExistingDir('actors/a'),
-            tokenEnvVar: TOKEN_ENV_VAR,
+            buildTokenEnvVar: TOKEN_ENV_VAR,
             testTokenEnvVar: TOKEN_ENV_VAR,
             actorJson: {
                 file: new ExistingFile('actors/a/.actor/actor.json'),
@@ -235,6 +235,7 @@ describe('build execution and dry run', () => {
         process.chdir(originalCwd);
         fs.rmSync(fixtureRoot, { recursive: true, force: true });
     });
+    const SOURCE_ZIP = { key: 'source.zip', url: 'https://example.com/records/source.zip' };
     const deleteBuild = vi.fn();
     const startBuild = vi.fn();
     const makeCreatedVersion = (version: ApifyClientTypes.ActorVersion): ApifyClientTypes.FinalActorVersion => {
@@ -247,7 +248,10 @@ describe('build execution and dry run', () => {
     const buildClient = vi.fn(() => ({
         delete: deleteBuild,
         waitForFinish: async () => ({ status: 'SUCCEEDED', buildNumber: '0.99.1' }),
+        // Builds from local source check that the build took their zip
+        get: async () => ({ actVersion: { tarballUrl: SOURCE_ZIP.url } }),
     }));
+    const deleteRecord = vi.fn(async (_key: string) => undefined);
 
     let actorInfo: ApifyClientTypes.Actor;
 
@@ -268,6 +272,20 @@ describe('build execution and dry run', () => {
                 build: startBuild,
             }),
             build: buildClient,
+            keyValueStores: () => ({ getOrCreate: async () => ({ id: 'store' }) }),
+            keyValueStore: () => ({
+                get: async () => ({ id: 'store' }),
+                listKeys: async () => ({
+                    items: [
+                        { key: 'version-0.98-2020-01-01-0123456789abcdef.zip' },
+                        { key: `version-0.98-${new Date().toISOString().slice(0, 10)}-0123456789abcdef.zip` },
+                        { key: 'version-0.98.zip' },
+                        // Not written by `uploadSourceZip`, so not ours to judge
+                        { key: 'notes.zip' },
+                    ],
+                }),
+                deleteRecord,
+            }),
         };
         vi.mocked(ApifyClient).mockImplementation(function () {
             return fakeClient;
@@ -382,7 +400,7 @@ describe('build execution and dry run', () => {
             actorInfo.versions[0].envVars = [{ name: 'API_KEY', isSecret: true }];
             if (source === 'local') {
                 const builder = ApifyBuilder.fromActorConfig(actorConfig);
-                vi.spyOn(builder, 'uploadSourceZip').mockResolvedValue('https://example.com/source.zip');
+                vi.spyOn(builder, 'uploadSourceZip').mockResolvedValue(SOURCE_ZIP);
                 vi.spyOn(ApifyBuilder, 'fromActorConfig').mockReturnValue(builder);
                 vi.spyOn(Utils, 'listRepoFilePaths').mockResolvedValue(['actors/a/.actor/actor.json']);
                 vi.spyOn(Utils, 'getGitignoredPaths').mockResolvedValue(new Set());
@@ -465,6 +483,7 @@ describe('build execution and dry run', () => {
     it('should not delete old builds', async () => {
         await deleteOldBuilds([actorConfig], { dryRun: true });
         expect(deleteBuild).not.toHaveBeenCalled();
+        expect(deleteRecord).not.toHaveBeenCalled();
     });
 
     it('should delete old builds outside of a dry run', async () => {
@@ -472,12 +491,95 @@ describe('build execution and dry run', () => {
         expect(buildClient).toHaveBeenCalledWith('old-build');
         expect(deleteBuild).toHaveBeenCalledTimes(1);
     });
+
+    it('should delete the old dated source zips and the undated one from before they were dated', async () => {
+        await deleteOldBuilds([actorConfig], { dryRun: false });
+        expect(deleteRecord.mock.calls).toStrictEqual([
+            ['version-0.98-2020-01-01-0123456789abcdef.zip'],
+            ['version-0.98.zip'],
+        ]);
+    });
+});
+
+describe('buildFromLocalSource', () => {
+    // Retries pause for a random while; no need to sit through it
+    beforeEach(() => {
+        vi.spyOn(Math, 'random').mockReturnValue(0);
+    });
+    afterEach(() => {
+        vi.restoreAllMocks();
+        vi.clearAllMocks();
+    });
+
+    // The build's own record says which zip it took. `takenUrls` are what successive builds report.
+    const fakeBuilder = (takenUrls: (key: string) => string[]) => {
+        let uploadedKey = '';
+        let started = 0;
+        const abort = vi.fn(async () => undefined);
+        const deleteRecord = vi.fn(async (_key: string) => undefined);
+        const updateVersion = vi.fn();
+        vi.mocked(ApifyClient).mockImplementation(function () {
+            return {
+                actor: () => ({
+                    get: async () => makeActorInfo({ versions: [{ versionNumber: '0.98' }] } as never),
+                    version: () => ({ update: updateVersion }),
+                    build: async () => ({ id: `build-${++started}`, actId: 'act', buildNumber: `0.98.${started}` }),
+                }),
+                keyValueStores: () => ({ getOrCreate: async () => ({ id: 'store' }) }),
+                keyValueStore: () => ({
+                    setRecord: async ({ key }: { key: string }) => {
+                        uploadedKey = key;
+                    },
+                    getRecordPublicUrl: async (key: string) => `https://api.example/records/${key}?signature=s`,
+                    deleteRecord,
+                }),
+                build: (id: string) => ({
+                    get: async () => ({
+                        actVersion: { tarballUrl: takenUrls(uploadedKey)[Number(id.split('-')[1]) - 1] },
+                    }),
+                    abort,
+                    waitForFinish: async () => ({ status: 'SUCCEEDED', buildNumber: id }),
+                }),
+            };
+        } as never);
+        return {
+            builder: ApifyBuilder.fromToken('token', ACTOR),
+            abort,
+            updateVersion,
+            deleteRecord,
+            uploadedKey: () => uploadedKey,
+        };
+    };
+
+    it('should build again when a concurrent build pointed the version elsewhere in between', async () => {
+        const { builder, abort, updateVersion, deleteRecord, uploadedKey } = fakeBuilder((key) => [
+            'https://api.example/records/version-0.98-2026-01-01-ffffffffffffffff.zip?signature=s',
+            `https://api.example/records/${key}?signature=s`,
+        ]);
+
+        const build = await builder.buildFromLocalSource(Buffer.from('zip'));
+
+        expect(build.buildNumber).toBe('0.98.2');
+        expect(updateVersion).toHaveBeenCalledTimes(2);
+        // The build of the other source is of no use to us
+        expect(abort).toHaveBeenCalledTimes(1);
+        expect(deleteRecord.mock.calls).toStrictEqual([[uploadedKey()]]);
+    });
+
+    it('should give up when the version never stays put', async () => {
+        const { builder, deleteRecord, uploadedKey } = fakeBuilder(() =>
+            Array<string>(10).fill('https://api.example/records/other.zip'),
+        );
+
+        await expect(builder.buildFromLocalSource(Buffer.from('zip'))).rejects.toThrow('gave up after 8 attempts');
+        expect(deleteRecord.mock.calls).toStrictEqual([[uploadedKey()]]);
+    });
 });
 
 describe('buildOrReuseActors', () => {
     const TOKEN_ENV_VAR = 'APIFY_TOKEN_REUSE';
     const config = (actorFullName: string) =>
-        ({ actorFullName, tokenEnvVar: TOKEN_ENV_VAR, folder: { isRoot: () => true } }) as unknown as ActorConfig;
+        ({ actorFullName, buildTokenEnvVar: TOKEN_ENV_VAR, folder: { isRoot: () => true } }) as unknown as ActorConfig;
     const stored = { buildId: 'b1', actorRawId: 'raw-a', buildNumber: '0.99.4' };
     let builds: Record<string, unknown>;
 

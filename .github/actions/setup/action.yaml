@@ -9,6 +9,11 @@ inputs:
             The CONFIG_SECRETS workflow secret, if the caller passed one. Every value inside it is
             registered as a mask, see .github/scripts/mask-config-secrets.sh.
         required: false
+    ref:
+        description: >-
+            The commit to check out, e.g. the one an earlier job of the run built. Defaults to the PR's branch, or
+            the ref of the event that started the run.
+        required: false
 
 outputs:
     scripts-path:
@@ -37,7 +42,7 @@ runs:
               fetch-depth: 0
               # We want to test our branch, not GitHub's fake merge commit (we must test that before merging anyway)
               # head_ref must be used for pull_request but for push and schedule events we have to use ref to get the branch name
-              ref: ${{ github.head_ref || github.ref }}
+              ref: ${{ inputs.ref || github.head_ref || github.ref }}
               # By default the checkout saves the job's token in .git/config, where install scripts and tests could
               # read it. Nothing after the checkout fetches or pushes, so nothing needs it there.
               persist-credentials: false

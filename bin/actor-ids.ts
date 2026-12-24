@@ -1,17 +1,16 @@
+import type { ActorBuild } from '../lib/types.js';
 import { logger } from './logger.js';
 import type { TestTarget } from './stdin-input.js';
 import { CONFIG_FILE_NAME } from './utils/config/load-config.js';
-
-/** What the lib gets for each Actor in `ACTOR_BUILDS`: the target and the env var its tests run with. */
-interface ActorBuildTarget extends TestTarget {
-    testTokenEnvVar?: string;
-}
 
 interface WithTestTokensOptions {
     /** The env var each Actor's tests run with, by full name, as the config resolves it */
     testTokenEnvVars: Map<string, string>;
     env?: NodeJS.ProcessEnv;
 }
+
+/** A target as `test` read it, with the env var its tests run with */
+export type TargetWithToken = TestTarget & Pick<ActorBuild, 'testTokenEnvVar'>;
 
 /**
  * Hands each target the env var its tests run with, from the config.
@@ -22,8 +21,8 @@ interface WithTestTokensOptions {
 export const withTestTokens = (
     targets: TestTarget[],
     { testTokenEnvVars, env = process.env }: WithTestTokensOptions,
-): ActorBuildTarget[] => {
-    const resolved = targets.map((target): ActorBuildTarget => {
+): TargetWithToken[] => {
+    const resolved = targets.map((target): TargetWithToken => {
         const testTokenEnvVar = testTokenEnvVars.get(target.actorFullName);
         return { ...target, ...(testTokenEnvVar && { testTokenEnvVar }) };
     });
@@ -32,7 +31,7 @@ export const withTestTokens = (
 };
 
 /** One warning per Actor without a test token in the config, and one per env var that isn't set. */
-const warnAboutMissingTokens = (targets: ActorBuildTarget[], env: NodeJS.ProcessEnv) => {
+const warnAboutMissingTokens = (targets: ActorBuild[], env: NodeJS.ProcessEnv) => {
     const unset = new Map<string, string[]>();
     for (const { actorFullName, testTokenEnvVar } of targets) {
         if (!testTokenEnvVar) {

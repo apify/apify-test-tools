@@ -66,7 +66,7 @@ describe('tokens', () => {
 
 test('owner/a: works', ({ task }) => {
     console.log('ENV', process.env.ACTOR_BUILDS ?? '-');
-    task.meta = { runId: 'run1', runLink: 'https://console.apify.com/view/runs/run1', actorFullName: 'owner/a' } as never;
+    Object.assign(task.meta, { runId: 'run1', runLink: 'https://console.apify.com/view/runs/run1', actorFullName: 'owner/a' });
 });
 
 test('owner/a: fails', () => {

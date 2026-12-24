@@ -315,9 +315,8 @@ with `"finished": false`:
 ]
 ```
 
-[`test`](#running-tests-test) waits for those builds to succeed before it runs any test. The PR workflow uses this to
-hold the lock on `apify-test-tools/pr-testing` only while the builds clone it, and installs the dependencies while they
-build.
+[`test`](#running-tests-test) waits for those builds to succeed before it runs any test. The PR workflow uses this
+to keep `apify-test-tools/pr-testing` to itself only while the builds clone it, so the next PR waits less.
 
 ## Build from local source (`build-from-local`)
 

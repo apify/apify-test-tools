@@ -32,15 +32,20 @@ All of them run on `ubuntu-latest`. The jobs that need the repo's dependencies s
 `npm ci`, or with `pnpm install` when the repo has a `pnpm-lock.yaml` and no `package-lock.json`.
 
 The build and test jobs only read the repository: they declare `permissions: contents: read`, whatever the caller's
-token could do, and their checkout doesn't keep the token in `.git/config`. The one exception is the `platformTest` job
-of `public_pr-build-test.yaml`, which takes what the caller grants, see
+token could do, and their checkout doesn't keep the token in `.git/config`. The one exception is the `platformBuild` job
+of `public_pr-build-test.yaml`, which takes what the caller grants and runs no dependency code, see
 [Building from the fixed branch](#building-from-the-fixed-branch-opt-in).
 
 ## `public_pr-build-test.yaml`
 
-Validates a pull request with two parallel jobs. A new push to the same PR cancels the run in progress.
+Validates a pull request with three jobs: `platformBuild`, then `platformTest`, with `unitTest` alongside. A new push to
+the same PR cancels the run in progress.
 
-**`platformTest`** builds and tests the Actors the PR changes:
+**`platformBuild`** and **`platformTest`** build and test the Actors the PR changes. They are two jobs so that the
+dependencies and the tests never run on the VM that holds the build tokens or a token that can push, see
+[Secrets](#secrets). `platformBuild` does steps 1 and 2 and runs only the bundled CLI. `platformTest` checks out the
+commit `platformBuild` built, and does the rest. If `platformBuild` fails, `platformTest` still runs and fails, so a
+required check on it can't pass by being skipped.
 
 1. Finds the affected Actors with [`get-affected-actors`](cli.md#finding-affected-actors-get-affected-actors), comparing
    the PR branch with its base branch. Changed files that match `platformTestsGlob` in the config file (default
@@ -49,7 +54,8 @@ Validates a pull request with two parallel jobs. A new push to the same PR cance
    An Actor with only test changes is tested on its default build if the branch didn't change its code, or on the build
    an earlier run of the PR made, while that build exists. Otherwise it is built too. Cosmetic-only changes (README,
    CHANGELOG, schema formatting) need no tests, so they're not built.
-3. Installs the dependencies, only now, so no install script runs before the build. See [Secrets](#secrets).
+3. Installs the dependencies, in `platformTest` only, so no install script runs in the job that builds. See
+   [Secrets](#secrets).
 4. Runs [`test`](cli.md#running-tests-test) on the files that match `test-files-glob`, against the new and reused
    builds, so only the tests of those Actors run, each Actor with its test token. Failing tests are annotated on the PR.
 5. If the tests pass, caches the tested commit as the "last validated commit", with the builds the PR tested. The next
@@ -72,7 +78,7 @@ example, to run your language's own checks). Without them, the TypeScript, Lint,
 
 | Input                      | Type    | Default            | Description                                                                                                                                                                                                |
 | -------------------------- | ------- | ------------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `skip-platform-tests`      | boolean | `false`            | Skip the `platformTest` job and run the static checks only                                                                                                                                                 |
+| `skip-platform-tests`      | boolean | `false`            | Skip the `platformBuild` and `platformTest` jobs and run the static checks only                                                                                                                            |
 | `test-files-glob`          | string  | `test/platform/**` | Glob of the test files to run, from the repo root. Empty means the default. See [Splitting the tests](#splitting-the-tests)                                                                                |
 | `require-env-vars-in-sync` | boolean | `true`             | Fail the build unless the env var names of `0.99` match the default version's. See [Env var check](cli.md#env-var-check)                                                                                   |
 | `use-pr-testing-branch`    | boolean | `false`            | Opt-in: build `0.99` from the fixed `apify-test-tools/pr-testing` branch, so the build tokens only need the BUILD permission. See [Building from the fixed branch](#building-from-the-fixed-branch-opt-in) |
@@ -111,18 +117,20 @@ the PR's code there instead. The build tokens then only need the BUILD permissio
 
 How a run with it works:
 
-1. Once it has found the affected Actors, and before any dependency is installed, the run copies the PR's code to
+1. Only one run at a time runs `platformBuild`: it's in one
+   [concurrency group](https://docs.github.com/en/actions/how-tos/write-workflows/choose-when-workflows-run/control-workflow-concurrency)
+   for the repository, with `queue: max`. GitHub queues the other runs' `platformBuild` jobs, up to 100, roughly in the
+   order they started waiting, and shows them as waiting. The group is free as soon as the job ends, however it ends.
+   Runs with nothing to build are queued too, so they wait while another run builds.
+2. Once it has found the affected Actors, and before any dependency is installed, the run copies the PR's code to
    `apify-test-tools/pr-testing`. This is the only step that gets the GitHub token. A run with nothing to build skips
-   it, and never waits for the lock.
-2. Only one run at a time builds from `apify-test-tools/pr-testing`. A run that finds another one still building waits
-   for it, checking every second for up to 60 minutes, and logs which run it's waiting for. The lock is released when
-   the holder's build step ends, however it ends.
+   it.
 3. `build --source-branch apify-test-tools/pr-testing --wait-until docker-build` builds `0.99` as it is (see
-   [Building from a fixed branch](cli.md#building-from-a-fixed-branch---source-branch)). The step ends, and with it
-   the lock, as soon as every build has cloned `apify-test-tools/pr-testing` (checked against the commit the run
-   pushed), passed the `actor.json` and schema checks, and started its Docker build. A schema error still fails this
-   step. The builds go on while the dependencies install, and the Test step waits for them with the test tokens before
-   running the tests.
+   [Building from a fixed branch](cli.md#building-from-a-fixed-branch---source-branch)). It returns as soon as every
+   build has cloned `apify-test-tools/pr-testing` (checked against the commit the run published), passed the
+   `actor.json` and schema checks, and started its Docker build. That ends `platformBuild`, so the next run can start.
+4. The builds go on while `platformTest` installs the dependencies. Its Test step waits for them with the test tokens,
+   then runs the tests.
 
 `apify-test-tools/pr-testing` holds the PR's files without `.github/`. GitHub doesn't let the workflow token push
 changes to workflow files, and Actor builds don't read that folder. Fork PRs can't publish, as they can't build today.
@@ -136,7 +144,7 @@ To opt a repository in:
    `apify-test-tools/pr-testing` from it, or `apify-test-tools/**`. Rules that require signed commits or block force
    pushes need no change: the run makes the commit through GitHub's API, which signs it, and only moves the branch
    forward.
-3. Turn the input on, and grant the permissions on the calling job. A reusable workflow can't ask for them itself
+3. Turn the input on, and grant the permission on the calling job. A reusable workflow can't ask for it itself
    without breaking every caller that doesn't opt in:
 
     ```yaml
@@ -144,7 +152,6 @@ To opt a repository in:
         buildAndTest:
             permissions:
                 contents: write # to push apify-test-tools/pr-testing
-                actions: read # to see whether the run holding apify-test-tools/pr-testing finished building
             uses: apify/apify-test-tools/.github/workflows/public_pr-build-test.yaml@workflows-v1
             with:
                 use-pr-testing-branch: true
@@ -524,15 +531,15 @@ it.
 The workflows don't turn secrets into job-wide environment variables, so a secret is only visible to the steps that
 need it:
 
-| Secret                            | Reaches                                                                                                                                                                          |
-| --------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `NPM_TOKEN`                       | the dependency install steps only, as both `NPM_TOKEN` and `NODE_AUTH_TOKEN`. Use a read-only token: npm granular tokens can be read-only, classic automation tokens can publish |
-| build tokens (`buildTokenEnvVar`) | the build and `delete-old-builds` steps only                                                                                                                                     |
-| test tokens (`testTokenEnvVar`)   | the test step only. A token that is also a build token reaches the build steps too                                                                                               |
-| `SLACK_BOT_TOKEN`                 | the `notify` steps only                                                                                                                                                          |
-| `PAGERDUTY_INTEGRATION_KEY`       | the PagerDuty notification steps of `public_platform-tests.yaml` only; optional, requires `pagerduty-severity`                                                                   |
-| `ANTHROPIC_API_KEY`               | the Claude steps only                                                                                                                                                            |
-| `GITHUB_TOKEN` (`github.token`)   | with `use-pr-testing-branch`, the step that publishes to `apify-test-tools/pr-testing` only, before any dependency is installed. Otherwise, as GitHub passes it to actions       |
+| Secret                            | Reaches                                                                                                                                                                                    |
+| --------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `NPM_TOKEN`                       | the dependency install steps only, as both `NPM_TOKEN` and `NODE_AUTH_TOKEN`. Use a read-only token: npm granular tokens can be read-only, classic automation tokens can publish           |
+| build tokens (`buildTokenEnvVar`) | the build and `delete-old-builds` steps only                                                                                                                                               |
+| test tokens (`testTokenEnvVar`)   | the test step only. A token that is also a build token reaches the build steps too                                                                                                         |
+| `SLACK_BOT_TOKEN`                 | the `notify` steps only                                                                                                                                                                    |
+| `PAGERDUTY_INTEGRATION_KEY`       | the PagerDuty notification steps of `public_platform-tests.yaml` only; optional, requires `pagerduty-severity`                                                                             |
+| `ANTHROPIC_API_KEY`               | the Claude steps only                                                                                                                                                                      |
+| `GITHUB_TOKEN` (`github.token`)   | with `use-pr-testing-branch`, the step that publishes to `apify-test-tools/pr-testing` only, in `platformBuild`, which installs no dependencies. Otherwise, as GitHub passes it to actions |
 
 The build and test steps get only the tokens the config declares for that step: a secret that merely looks like an
 Apify token is not passed on, and `CONFIG_SECRETS` itself never reaches the CLI.
@@ -541,12 +548,18 @@ To find the token names, the steps read the config with the CLI's own parser, so
 `mode: "grouped"`, each group must declare a nonempty `buildTokenEnvVar` and `testTokenEnvVar` (there is no default),
 and an Actor entry can override either. The pre-v1 `tokenEnvVar` field is rejected.
 
-No step runs `npm ci` or `pnpm install` with Apify or Slack credentials in scope, so a postinstall script in the
-dependency tree can't read them. Dependency code can still reach later steps of its job, so:
+No step runs `npm ci` or `pnpm install` with Apify or Slack credentials in scope. That stops the easy ways for a
+postinstall script to read them, but steps of one job are not walled off from each other: they run on the same VM, as
+a user with passwordless `sudo`, and the runner process holds every secret the job uses, its `GITHUB_TOKEN` included.
+Code with root can read that memory. Only a separate job, on its own VM with its own `GITHUB_TOKEN`, keeps secrets from
+dependency code. So:
 
-- **Nothing that runs before it.** Finding the affected Actors and building them need only the bundled CLI, so
-  `public_pr-build-test.yaml` runs them before it installs the dependencies, and the build tokens never share a job
-  with code an install script left behind. `public_push-build-latest.yaml` installs no dependencies at all.
+- **Separate jobs where it matters.** In `public_pr-build-test.yaml`, finding the affected Actors, publishing to
+  `apify-test-tools/pr-testing` and building run in `platformBuild`, which installs no dependencies and runs only the
+  bundled CLI. The dependencies and the tests run in `platformTest`, whose token can only read. `platformTest` still
+  gets `CONFIG_SECRETS` for the test tokens, and that secret holds the build tokens too, so with `use-pr-testing-branch`
+  keep the build tokens to the BUILD permission. `public_push-build-latest.yaml` installs no
+  dependencies at all.
 - **No hijacking the later steps.** A step can make every later step of its job load code, by writing to
   `$GITHUB_ENV` (e.g. `NODE_OPTIONS=--require /tmp/x.js`) or `$GITHUB_PATH` (e.g. a fake `node` or `jq`). The install
   step fails, and drops the change, when anything in it wrote to either file. So does every command that gets Apify

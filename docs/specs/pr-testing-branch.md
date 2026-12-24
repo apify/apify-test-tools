@@ -37,7 +37,6 @@ jobs:
         # Only needed with use-pr-testing-branch
         permissions:
             contents: write # push apify-test-tools/pr-testing
-            actions: read # read the lock holder's run
         uses: apify/apify-test-tools/.github/workflows/public_pr-build-test.yaml@workflows-v1
         with:
             use-pr-testing-branch: true
@@ -50,17 +49,17 @@ The input is a boolean, not a branch name. The branch is always `apify-test-tool
 | `use-pr-testing-branch` | `false` (default)                   | `true`                                                                |
 | ----------------------- | ----------------------------------- | --------------------------------------------------------------------- |
 | checkout                | as today                            | `persist-credentials: false`                                          |
-| publish + lock step     | not run                             | runs after checkout, before install                                   |
+| publish step            | not run                             | runs after checkout, before install, one run at a time                |
 | `build` call            | `--version-number 0.99`, as today   | `--version-number 0.99 --source-branch apify-test-tools/pr-testing`   |
 | `0.99` source           | rewritten to the PR branch each run | fixed to `#apify-test-tools/pr-testing`, rewritten only if it's wrong |
 | Apify token             | write                               | BUILD-only is enough                                                  |
-| GitHub token            | whatever the caller gives, unused   | `contents: write` + `actions: read`, used by one step only            |
+| GitHub token            | whatever the caller gives, unused   | `contents: write`, used by one step only                              |
 
 ### Why the permissions live in the caller
 
-The reusable workflow can't declare `permissions: contents: write` on its `platformTest` job. A job-level `permissions` block is static, not conditional on an input, and GitHub fails the whole run at startup when a nested job asks for more than the caller granted. That would break every caller that doesn't opt in. So `platformTest` declares nothing and uses what the caller grants.
+The reusable workflow can't declare `permissions: contents: write` on the job that publishes, `platformBuild`. A job-level `permissions` block is static, not conditional on an input, and GitHub fails the whole run at startup when a nested job asks for more than the caller granted. That would break every caller that doesn't opt in. So `platformBuild` declares nothing and uses what the caller grants. It installs no dependencies and runs only the bundled CLI, so that token never shares a VM with dependency code. `platformTest`, which installs the dependencies and runs the tests, declares `contents: read`.
 
-When the switch is on and the grant is missing, the publish step fails with: "use-pr-testing-branch needs `contents: write` and `actions: read` on the calling job". A missing grant shows up as a 403 on the first API call or push.
+When the switch is on and the grant is missing, the publish step fails with: "use-pr-testing-branch needs `contents: write` in the `permissions` of the job that calls the workflow". A missing grant shows up as a 403 on the push.
 
 `unitTest` can declare `permissions: contents: read` today. That only ever narrows the token, so it's safe for everyone.
 
@@ -96,16 +95,22 @@ The input defaults to `true`, or goes away, and the version-rewriting path in th
 With `use-pr-testing-branch: true`:
 
 ```
-setup: checkout (persist-credentials: false), Node.js, bundled CLI
-restore stored builds
-find affected Actors
-publish to pr-testing (acquire lock + push)    <- the only step with GITHUB_TOKEN; skipped when nothing needs building
-Build (holds the pr-testing lock)              <- Apify BUILD token; ends once every build has cloned pr-testing and
-                                                  started its Docker build, which releases the lock
-                                                  (build --wait-until docker-build)
-install dependencies (npm ci / pnpm install)   <- the first time any dependency code runs; the builds go on meanwhile
-test                                           <- waits for the builds with the test tokens, then tests on build IDs
-store last validated commit
+platformBuild  (caller's grant; no dependency code; concurrency group apify-test-tools/pr-testing, queue: max, see 2)
+  setup: checkout (persist-credentials: false), Node.js, bundled CLI
+  restore stored builds (read only)
+  find affected Actors
+  publish to pr-testing                          <- the only step with GITHUB_TOKEN; skipped when nothing needs building
+  Build                                          <- Apify BUILD token; ends once every build has cloned pr-testing and
+                                                    started its Docker build (build --wait-until docker-build). The
+                                                    job, and with it the group, ends right after
+  outputs: the builds, the commit they were built from
+
+platformTest   (contents: read; needs platformBuild, runs and fails if it failed)
+  setup: checkout of that commit
+  restore stored builds
+  install dependencies (npm ci / pnpm install)   <- the first time any dependency code runs, on another VM
+  test                                           <- waits for the builds with the test tokens, then tests on build IDs
+  store last validated commit
 ```
 
 ## 1. GitHub token: passed explicitly, to one step
@@ -115,21 +120,35 @@ Yes, the token reaches only the step we pass it to:
 - `actions/checkout` runs with `persist-credentials: false`, so the token isn't written to `.git/config`.
 - `GITHUB_TOKEN` isn't in a step's environment unless we put it there. The publish step gets it with `env: GH_TOKEN: ${{ github.token }}`, and no other step does.
 
-**The publish step must run before anything from the PR's dependency tree.** Once `npm ci` has run, a postinstall script can take over every later step in the job, with no token in sight:
+**The publish step must not share a job with anything from the PR's dependency tree.** Steps of one job run on the same VM, as a user with passwordless `sudo`, and the runner process holds the job's secrets, `GITHUB_TOKEN` included: code with root can read them from its memory, as the 2025 tj-actions/changed-files attack did. Even without that, once `npm ci` has run, a postinstall script can take over every later step in the job, with no token in sight:
 
 - `$GITHUB_ENV` can set `LD_PRELOAD`, `NODE_OPTIONS` or `GIT_*` variables.
 - `$GITHUB_PATH` can put a fake `git` or `gh` first.
 - `.git/hooks/pre-push` runs on `git push`.
 
-That's why publishing comes before installing, and why the lock is released without a token (see 2). The publish step sits in the workflow between setup and the build, both of which come before installing dependencies, and gets the token in its `env`. The caller grants the permissions, see [Opt-in](#opt-in).
+That's why publishing and building run in `platformBuild`, a job that installs no dependencies. The dependencies and the tests run in `platformTest`, on another VM with a read-only token. The publish step gets the token in its `env`. The caller grants the permissions, see [Opt-in](#opt-in).
 
 Fork PRs get no secrets and a read-only token. The publish step is skipped for them, and the build then fails on the missing Apify token, as it does today.
 
-## 2. Lock
+## 2. One run at a time: a concurrency queue on `platformBuild`
 
 Two PRs can't use `apify-test-tools/pr-testing` at once. If PR B pushes before PR A's build has cloned the repo, A's build contains B's code. The race exists today too, between `version.update` and `build`.
 
-**The tip of `apify-test-tools/pr-testing` is the lock.** Each commit the PR workflow pushes there carries the run that pushed it:
+**With the input on, `platformBuild` is in one [concurrency group](https://docs.github.com/en/actions/how-tos/write-workflows/choose-when-workflows-run/control-workflow-concurrency) for the repository, `apify-test-tools/pr-testing`, with `queue: max`.** Without it, each run gets a group of its own, so nothing waits. GitHub runs one job of the group at a time. The others wait as pending, up to 100, and start roughly in the order they started waiting. With the default `queue: single`, only one job can wait and a newer one cancels it, so a burst of PRs (Renovate) would mostly get cancelled.
+
+- **To acquire, do nothing:** GitHub starts the job when the group is free. A pending job shows as waiting in the PR's checks.
+- **To release, do nothing:** the group is free when the job ends, however it ends: succeeded, failed, cancelled, or its runner died.
+- **No job is added before the builds start.** The queue is on the job that already finds the affected Actors, publishes and builds, so a run that doesn't collide with another waits for no extra runner.
+- **The group is held for the whole job:** a waiting job gets its runner only once the group frees up, then sets up, checks out the full history, restores the stored builds and finds the affected Actors before it pushes. That's the cost of each handoff: 13–18 s from one run releasing the group to the next one having published, measured over four handoffs in the testing repo. The group is then held until every Apify build has started its Docker build, see below.
+- **Runs with nothing to build wait too** while another run builds: the group is entered before the job knows whether it has anything to build.
+
+**The group doesn't wait for the builds to finish.** A build needs `apify-test-tools/pr-testing` only until it has cloned it. So `build --wait-until docker-build` returns once every build has started its Docker build, which ends the job. That is just past the clone, and lets the platform's `actor.json` and schema checks still fail the Build step. The builds go on while `platformTest` starts and installs the dependencies, and its Test step waits for them.
+
+**Each build is checked against the commit it cloned.** The build's log names it (`Cloned commit ID: <sha>`), and `build` fails if it isn't the commit the run published. So if something outside the queue moved the branch, the run fails instead of testing the wrong code.
+
+Moving the branch is still a compare-and-swap: a fast-forward-only update, `PATCH /repos/{owner}/{repo}/git/refs/heads/apify-test-tools/pr-testing` with `force: false`, onto a commit whose parent is the tip it fetched (or `POST .../git/refs`, which fails if the branch exists). Inside the queue nothing else moves it, so a rejected update means something outside it did: the run fails and says so, rather than overwriting code another build may be cloning.
+
+Each commit still names its PR and run, so `git log apify-test-tools/pr-testing` shows what every build of `0.99` contained:
 
 ```
 apify-test-tools/pr-testing: org/repo#123 @ 3f2a9c1
@@ -138,34 +157,12 @@ PR-Head: 3f2a9c1...
 Run: 1234567890/1
 ```
 
-`Run` is `<run_id>/<run_attempt>`. The attempt matters: without it, a re-run would see its own earlier commit and wait for itself.
+### Alternatives
 
-**The lock is held** while that run attempt still has a job whose step `Build (holds the pr-testing lock)` hasn't completed. Until that job has started, its steps aren't known, so the lock is held while any job of the attempt is unfinished:
+Both were built and dropped in favour of the queue:
 
-```
-GET /repos/{owner}/{repo}/actions/runs/{run_id}/attempts/{attempt}/jobs   (actions: read)
-held = any job that is not completed and has that step with status != completed
-```
-
-**To acquire,** loop:
-
-1. `git fetch origin apify-test-tools/pr-testing`, then read `Run:` from the tip. A missing trailer means free, for example on the commit `setup-test-version` created.
-2. If the lock is held, check the holder's jobs again every second until it's free, then go to 3. The tip can't move while the lock is held, so there's no need to fetch it again. After 60 min, give up with an error that names the holder's run URL.
-3. If it's free, make the new commit on top of the tip seen in 1 and move the branch to it with a fast-forward-only update, `PATCH /repos/{owner}/{repo}/git/refs/heads/apify-test-tools/pr-testing` with `force: false` (or create the branch with `POST .../git/refs`, which fails if it exists). This is an atomic compare-and-swap: if another run moved the tip first, the new commit no longer fast-forwards it, GitHub rejects the update, and the loop goes back to 1. See section 3 for why the commit is made through the API rather than pushed.
-
-**To release, do nothing.** The lock is free as soon as the holder's Build step finishes: succeeded, failed, skipped or cancelled. A killed runner or a cancelled run ends its job too. So there's:
-
-- no release step,
-- no stale-lock timeout, and
-- no write token needed after `npm ci`.
-
-The lock is held from the push until every Apify build has cloned `apify-test-tools/pr-testing` and started its Docker build: `build --wait-until docker-build` returns then, which ends the step. Waiting past the clone until the Docker build adds a second or so, and lets the platform's `actor.json` and schema checks still fail the Build step. Each build's log names the commit it cloned (`Cloned commit ID: <sha>`), and `build` fails if it isn't the commit the run pushed. The rest of the build, the dependency install and the tests don't hold it.
-
-Rejected ways to release it sooner: reading the holder's job log for a "cloned" line from another run (the API answers 404 until the job ends, checked in a spike), and having the CLI push a release marker (it would need the GitHub token in the build step).
-
-The wait is logged once a minute as "waiting for apify-test-tools/pr-testing, held by <run URL>", so a slow check explains itself.
-
-`GITHUB_TOKEN` allows 1,000 API requests per hour per repo, and a poll every second would be 3,600 per hour for each waiting run. So each poll is a conditional request: it sends the `ETag` of the last answer as `If-None-Match`, and while the holder's jobs haven't changed GitHub answers `304 Not Modified`, which [doesn't count against the rate limit](https://docs.github.com/en/rest/using-the-rest-api/best-practices-for-using-the-rest-api#use-conditional-requests). Only the few polls that see a job or step change count. A handoff then takes about a second, plus however late GitHub reports that the step has completed.
+- **A lock in the branch tip:** a waiting run polled the holder's jobs every second until its Build step had completed. Handoffs would take about a second (not measured), since the waiting run already has its VM, and runs with nothing to build never waited. It cost about 300 more lines of script and tests, `actions: read` on every opted-in caller, and a wait limit of our own.
+- **A separate queued job for the push and the build** (apify/apify-test-tools#58): runs with nothing to build never wait, and `platformBuild` can be read-only. But every run that builds waits for that extra job's runner, collision or not, before the Apify builds start.
 
 ## 3. Workflow files: strip `.github` from `apify-test-tools/pr-testing`
 
@@ -179,7 +176,7 @@ Two passes wouldn't fix this. The check looks at what the push changes on `apify
 
 Any pair of PRs whose `.github/workflows` differ would hit this, so it would come and go at random.
 
-The fix: the commit pushed to `apify-test-tools/pr-testing` is the PR head's tree with `.github/` removed, and its parent is the previous `apify-test-tools/pr-testing` tip. The workflow files on `apify-test-tools/pr-testing` then never change, so the refusal can't happen. Actor builds don't read `.github/`.
+The fix: the commit published to `apify-test-tools/pr-testing` is the PR head's tree with `.github/` removed, and its parent is the previous `apify-test-tools/pr-testing` tip. The workflow files on `apify-test-tools/pr-testing` then never change, so the refusal can't happen. Actor builds don't read `.github/`.
 
 The commit is made through GitHub's Git database API, not pushed, because organizations can require signed commits on every branch: apify-store has a ruleset that does, with no bypass, and a commit made with `git` in CI has no signature. GitHub signs a commit made through the API with `GITHUB_TOKEN` when the request names no author, committer or signature, so the commit is the github-actions bot's and verified. The tree is computed locally, and only its top-level entries are sent: every subtree and file they point to is already on GitHub, as part of the checked-out commit.
 
@@ -190,7 +187,7 @@ git rm -r -q --cached --ignore-unmatch .github
 tree=$(git write-tree)
 # POST /repos/{owner}/{repo}/git/trees   {"tree": <the entries of `git ls-tree $tree`>}   -> must return $tree
 # POST /repos/{owner}/{repo}/git/commits {"message": ..., "tree": $tree, "parents": [$prev_tip]}   # message as in 2
-# then the ref update of section 2, and `git fetch origin <commit>` for `build --source-branch`
+# then the fast-forward-only ref update of section 2, and `git fetch origin <commit>` for `build --source-branch`
 ```
 
 Changes made with `GITHUB_TOKEN` don't trigger `on: push` workflows, so `apify-test-tools/pr-testing` doesn't run anything by itself.
@@ -232,7 +229,7 @@ With the flag, `build` also fails if:
 Other `build` behaviour:
 
 - The env var sync check stays as it is.
-- With the flag, `build` checks that `origin/<branch>` holds the checked-out code: its tree equals `HEAD`'s, or `HEAD`'s without `.github/`. This is a cheap guard against lock bugs and manual pushes, and needs no trailer parsing.
+- With the flag, `build` checks that `origin/<branch>` holds the checked-out code: its tree equals `HEAD`'s, or `HEAD`'s without `.github/`. This is a cheap guard against queue bugs and manual pushes, and needs no trailer parsing.
 - With the flag, `build` doesn't need `getCurrentBranch`, so a detached HEAD works.
 
 Nothing else changes:
@@ -251,7 +248,7 @@ Once a repo has opted in, every Apify token its CI uses can be a BUILD-only scop
 
 ## 7. Smaller items
 
-- **Rulesets:** `apify-test-tools/pr-testing` needs an exception wherever a ruleset covers all branches, for example to block force pushes or require PRs. `GITHUB_TOKEN` can't bypass a ruleset otherwise.
+- **Rulesets:** `apify-test-tools/pr-testing` needs an exception wherever a ruleset that covers all branches requires PRs or status checks. `GITHUB_TOKEN` can't bypass a ruleset otherwise. Rules that require signed commits or block force pushes need none, see section 3.
 - **Stale-branch cleanup** must skip `apify-test-tools/pr-testing`.
 - **GitHub UI:** collaborators may see a "apify-test-tools/pr-testing had recent pushes — Compare & pull request" banner. It's cosmetic.
 - **Dependabot PRs** run with a read-only token by default. The `permissions:` key in the caller can raise it, but check that in the spike.
@@ -260,10 +257,11 @@ Once a repo has opted in, every Apify token its CI uses can be a BUILD-only scop
 ## Rollout
 
 1. **Spike** in [testing-repo-for-github-actions](https://github.com/apify-store/testing-repo-for-github-actions), the e2e fixture repo:
-    - a BUILD-only token can build and run `delete-old-builds`;
-    - the lock works with two PRs started together and with a cancelled run;
-    - the stripped commit builds the same as the PR branch;
-    - a caller that doesn't grant `contents: write` and doesn't set the input still runs as today.
+    - done: three PRs started together all queue, none is cancelled, and each tests its own builds (twice, see section 2 for the times);
+    - done: the published commit is signed and passes the organization's rulesets, and Apify builds from a branch with a slash in its name;
+    - to do: a BUILD-only token can build and run `delete-old-builds`. So far the token was one that can change the Actors;
+    - to do: a run cancelled while it waits, and while it holds the group;
+    - to do: a caller that doesn't grant `contents: write` and doesn't set the input still runs as today.
 2. **CLI**, all additive:
     - `setup-test-version`;
     - `build --source-branch`;
@@ -278,6 +276,6 @@ Once a repo has opted in, every Apify token its CI uses can be a BUILD-only scop
 
 ## Open questions
 
-- Is a 60 min lock wait limit right?
+- GitHub documents no limit on how long a job may wait in a concurrency group. Do we need our own, e.g. failing a run that waited over an hour?
 - What should the `--source-branch` flag be called?
 - Should the opt-in be announced per team, or should we migrate the repos ourselves, since every repo needs a person with a write token for `setup-test-version` anyway?

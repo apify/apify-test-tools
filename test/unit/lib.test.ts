@@ -201,6 +201,42 @@ describe('createTestRunners()', () => {
         );
     });
 
+    it.each([
+        {
+            name: 'message and terminal flag',
+            status: { statusMessage: 'Scraped 5 items', isStatusMessageTerminal: true },
+            expected: { statusMessage: 'Scraped 5 items', isStatusMessageTerminal: true },
+        },
+        {
+            name: 'message without the flag',
+            status: { statusMessage: 'Scraped 5 items', isStatusMessageTerminal: null },
+            expected: { statusMessage: 'Scraped 5 items' },
+        },
+        {
+            name: 'no flag without a message, which the API rejects',
+            status: { statusMessage: null, isStatusMessageTerminal: true },
+            expected: {},
+        },
+    ])('should keep the status message when sharing the run: $name', async ({ status, expected }) => {
+        // Arrange
+        actorCallMock.mockResolvedValueOnce({ id: 'fake-run-id', ...status } as unknown as ActorRun);
+        vi.spyOn(ApifyClient.prototype, 'actor').mockReturnValue({
+            call: actorCallMock as ActorClient['call'],
+            get: vi.fn(async () => ({ defaultRunOptions: {} }) as Actor) as ActorClient['get'],
+        } as ActorClient);
+
+        // Act
+        await createTestRunners(new ApifyClient({ token: 'fake-token' }), testContext, async () => ({
+            actorId: '123',
+        })).run({ input: {} });
+
+        // Assert
+        expect(runUpdateMock).toHaveBeenCalledExactlyOnceWith({
+            generalAccess: 'ANYONE_WITH_ID_CAN_READ',
+            ...expected,
+        });
+    });
+
     it('should only warn when the run cannot be shared', async () => {
         // Arrange
         vi.spyOn(ApifyClient.prototype, 'actor').mockReturnValue({

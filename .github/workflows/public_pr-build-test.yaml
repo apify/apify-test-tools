@@ -18,10 +18,11 @@ on:
                 type: boolean
                 default: true
                 required: false
-            # Opt-in: copy the PR code to the fixed apify-test-tools/pr-testing branch and build 0.99 from there, so
-            # the build tokens only need the BUILD permission. Needs `contents: write` on the calling job. See
-            # "Building from the fixed branch" in docs/workflows.md.
-            use-pr-testing-branch:
+            # Opt-in: build 0.99 from one fixed branch, so the Apify build tokens only need the BUILD permission. Each
+            # run copies the PR code to that branch, apify-test-tools/pr-testing, instead of pointing 0.99 at the PR's
+            # branch. Needs `contents: write` on the calling job. See "Building from the fixed branch" in
+            # docs/workflows.md.
+            build-from-fixed-branch:
                 type: boolean
                 default: false
                 required: false
@@ -45,14 +46,14 @@ concurrency:
 
 jobs:
     # Finds what changed and builds it. Runs no code of the repo's dependencies, only the checkout, Node.js and this
-    # repo's bundled CLI and scripts, so whatever the job holds (the build tokens, and with use-pr-testing-branch a
+    # repo's bundled CLI and scripts, so whatever the job holds (the build tokens, and with build-from-fixed-branch a
     # token that can push) never shares a VM with an install script or a test. Each job gets its own VM and its own
     # GITHUB_TOKEN; steps of one job don't keep secrets from each other, since any of them can read the runner's
     # memory. See "Secrets" in docs/workflows.md.
     platformBuild:
         if: ${{ !inputs.skip-platform-tests }}
         runs-on: ubuntu-latest
-        # With use-pr-testing-branch, only one run at a time may use the branch, from its push until its builds have
+        # With build-from-fixed-branch, only one run at a time may use the branch, from its push until its builds have
         # cloned it. So this job is in one concurrency group for the whole repository, and `queue: max` makes GitHub
         # queue the other runs' jobs (up to 100) in the order they started waiting, instead of cancelling all but the
         # newest. Without the input, each run gets a group of its own and never waits.
@@ -60,9 +61,9 @@ jobs:
         # Keeping this one job (rather than a separate one for the push and the build) adds no job, and so no wait
         # for a runner, before the Apify builds start.
         concurrency:
-            group: ${{ inputs.use-pr-testing-branch && 'apify-test-tools/pr-testing' || format('apify-test-tools-build-{0}-{1}', github.run_id, github.run_attempt) }}
+            group: ${{ inputs.build-from-fixed-branch && 'apify-test-tools/pr-testing' || format('apify-test-tools-build-{0}-{1}', github.run_id, github.run_attempt) }}
             queue: max
-        # No `permissions` here, unlike the other jobs: with use-pr-testing-branch this job pushes to pr-testing,
+        # No `permissions` here, unlike the other jobs: with build-from-fixed-branch this job pushes to pr-testing,
         # which needs `contents: write`. A job's permissions can't depend on an input, and asking for more than the
         # caller grants fails the whole run at startup, so it takes what the caller grants. It runs no dependency
         # code, only the publish step gets the token, and the checkout doesn't keep it.
@@ -108,12 +109,12 @@ jobs:
                   apify-test-tools get-affected-actors "${args[@]}" --stored-builds pr-builds.json > affected.json
                   echo "needs-build=$(jq '(.functionallyChangedActors + .testChangedActors) | length > 0' affected.json)" >> "$GITHUB_OUTPUT"
 
-            # With use-pr-testing-branch, copies the PR's code to pr-testing, see publish-pr-testing.mjs. The
+            # With build-from-fixed-branch, copies the PR's code to pr-testing, see publish-pr-testing.mjs. The
             # concurrency group of the job makes sure no other run builds from it meanwhile. The only step that gets
             # the GitHub token. Skipped when there is nothing to build.
             # Fork PRs get a read-only token and no secrets, so they can't publish nor build, as before.
             - name: Publish to the pr-testing branch
-              if: inputs.use-pr-testing-branch && github.event.pull_request.head.repo.full_name == github.repository && steps.affected.outputs.needs-build == 'true'
+              if: inputs.build-from-fixed-branch && github.event.pull_request.head.repo.full_name == github.repository && steps.affected.outputs.needs-build == 'true'
               env:
                   GITHUB_TOKEN: ${{ github.token }}
                   PR_NUMBER: ${{ github.event.pull_request.number }}
@@ -126,7 +127,7 @@ jobs:
             # run-with-apify-tokens.mjs reads the build token names from apify-test-tools.config.json
             # and hands the build those secrets and nothing else, so the tokens stay in this one command instead of the whole job.
             # The library never sees secrets it doesn't need
-            # With use-pr-testing-branch, 0.99 builds from pr-testing as it is, and other PRs wait until this job ends
+            # With build-from-fixed-branch, 0.99 builds from pr-testing as it is, and other PRs wait until this job ends
             # to publish there. So Build only waits until every build has cloned the branch and started its Docker
             # build (--wait-until docker-build): schema errors still fail it, and platformTest waits for the rest.
             # Skipped when there is nothing to build, like the publish step: pr-testing then holds another PR's code
@@ -138,10 +139,10 @@ jobs:
                   CONFIG_SECRETS: ${{ secrets.CONFIG_SECRETS }}
                   SCRIPTS_PATH: ${{ steps.setup.outputs.scripts-path }}
                   REQUIRE_ENV_VARS_IN_SYNC: ${{ inputs.require-env-vars-in-sync }}
-                  USE_PR_TESTING_BRANCH: ${{ inputs.use-pr-testing-branch }}
+                  BUILD_FROM_FIXED_BRANCH: ${{ inputs.build-from-fixed-branch }}
               run: |
                   source_branch=()
-                  [ "$USE_PR_TESTING_BRANCH" = true ] && source_branch=(--source-branch apify-test-tools/pr-testing --wait-until docker-build)
+                  [ "$BUILD_FROM_FIXED_BRANCH" = true ] && source_branch=(--source-branch apify-test-tools/pr-testing --wait-until docker-build)
                   jq '{ actors: (.functionallyChangedActors + .testChangedActors) }' affected.json \
                     | node "$SCRIPTS_PATH/run-with-apify-tokens.mjs" --tokens build \
                         apify-test-tools build --version-number 0.99 "${source_branch[@]}" \
@@ -206,7 +207,7 @@ jobs:
                   npm-token: ${{ secrets.NPM_TOKEN }}
 
             # Runs the repo's test code and its whole import graph, so it gets only the tokens the tests run the Actors
-            # with: each Actor's `testTokenEnvVar`. With use-pr-testing-branch, it first waits with those tokens for
+            # with: each Actor's `testTokenEnvVar`. With build-from-fixed-branch, it first waits with those tokens for
             # the builds that were still running when Build ended.
             - name: Test
               env:

@@ -69,7 +69,7 @@ export const publish = async ({ ops, message }: { ops: PublishOperations; messag
 };
 
 const PERMISSION_HINT =
-    'use-pr-testing-branch needs `contents: write` in the `permissions` of the job that calls the workflow';
+    'build-from-fixed-branch needs `contents: write` in the `permissions` of the job that calls the workflow';
 
 type TreeEntry = { mode: string; type: string; sha: string; path: string };
 

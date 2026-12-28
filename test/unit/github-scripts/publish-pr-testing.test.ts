@@ -208,7 +208,7 @@ describe('createOperations on a real repository', () => {
             vi.fn(async () => json(403, { message: 'Resource not accessible by integration' })),
         );
         await expect(createOps().createCommit(undefined, 'message')).rejects.toThrow(
-            /HTTP 403\): use-pr-testing-branch needs `contents: write`.*Resource not accessible by integration/,
+            /HTTP 403\): build-from-fixed-branch needs `contents: write`.*Resource not accessible by integration/,
         );
     });
 });

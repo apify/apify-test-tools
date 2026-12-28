@@ -103,13 +103,13 @@ export const PR_TESTING_BRANCH = 'apify-test-tools/pr-testing';
  * workflow token to workflow files, and pr-testing jumps between unrelated PRs whose workflow files
  * differ, so it never holds any. Actor builds don't read it.
  */
-export const PR_TESTING_EXCLUDED_DIR = '.github';
+const PR_TESTING_EXCLUDED_DIR = '.github';
 
 /**
  * The tree of a commit without the top-level PR_TESTING_EXCLUDED_DIR: what the PR workflow publishes to pr-testing.
  * Written to the object store through a throwaway index, so neither the working tree nor the real index change.
  */
-export const getPrTestingTree = async (ref: string): Promise<string> => {
+export const getTreeWithoutGithubDir = async (ref: string): Promise<string> => {
     const tempDir = await fs.mkdtemp(path.join(os.tmpdir(), 'apify-test-tools-index-'));
     const env = { GIT_INDEX_FILE: path.join(tempDir, 'index') };
     try {
@@ -125,7 +125,7 @@ export const getPrTestingTree = async (ref: string): Promise<string> => {
 };
 
 /** The SHA of a commit's tree. */
-export const getTreeSha = async (ref: string): Promise<string> =>
+const getTreeSha = async (ref: string): Promise<string> =>
     runGitCommand(['rev-parse', '--verify', `${ref}^{tree}`], { operation: `read the tree of ${ref}` });
 
 /**
@@ -142,7 +142,7 @@ export const assertBranchHoldsHead = async (branch: string): Promise<void> => {
         );
     });
     const headTree = await getTreeSha('HEAD');
-    if (branchTree === headTree || branchTree === (await getPrTestingTree('HEAD'))) return;
+    if (branchTree === headTree || branchTree === (await getTreeWithoutGithubDir('HEAD'))) return;
     throw new Error(
         `Can't build from branch ${branch}: origin/${branch} doesn't hold the checked-out commit's code, ` +
             `so the build wouldn't contain what is tested. Push the checked-out commit to ${branch}, or fetch it, first.`,

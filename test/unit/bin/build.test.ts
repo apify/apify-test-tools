@@ -14,6 +14,7 @@ import {
     buildOrReuseActors,
     deleteOldBuilds,
     resolveDefaultVersion,
+    runAndSummarizeBuilds,
     runBuilds,
 } from '../../../bin/build.js';
 import * as Git from '../../../bin/git.js';
@@ -129,11 +130,80 @@ describe('runBuilds version number', () => {
         expect(warnSpy).toHaveBeenCalledWith(expect.stringContaining('users keep running the previous build'));
     });
 
+    it('warns when a version given by number has the default build tag, but builds it', async () => {
+        const warnSpy = vi.spyOn(logger, 'warn').mockImplementation(() => undefined);
+        const versions = [
+            { versionNumber: '0.1', buildTag: 'latest', sourceType: ActorSourceType.GitRepo },
+            { versionNumber: '0.99', buildTag: 'latest', sourceType: ActorSourceType.GitRepo },
+        ];
+        const info = makeActorInfo({ versions } as Partial<ApifyClientTypes.Actor>);
+        await expect(dryRunBuild('0.99', info)).resolves.toBe('0.99');
+        expect(warnSpy).toHaveBeenCalledWith(expect.stringContaining('so this build goes to users'));
+    });
+
     it('does not warn when the default version gives its builds the default build tag', async () => {
         const warnSpy = vi.spyOn(logger, 'warn').mockImplementation(() => undefined);
         const versions = [{ versionNumber: '0.1', buildTag: 'latest', sourceType: ActorSourceType.GitRepo }];
         await dryRunBuild('default', makeActorInfo({ versions } as Partial<ApifyClientTypes.Actor>));
         expect(warnSpy).not.toHaveBeenCalled();
+    });
+});
+
+describe('runAndSummarizeBuilds', () => {
+    // Resolves or rejects only after the other Actor's failure, like a build that is still waiting to clone
+    const later = async () =>
+        new Promise((resolve) => {
+            setTimeout(resolve, 20);
+        });
+    const [first, sibling] = ['owner/first', 'owner/sibling'].map(
+        (actorFullName) => ({ actorFullName, buildTokenEnvVar: 'TEST_TOKEN' }) as ActorConfig,
+    );
+    const buildDataOf = ({ actorFullName }: ActorConfig) => ({
+        buildId: actorFullName,
+        actorRawId: 'id',
+        buildNumber: '0.99.1',
+        actorFullName,
+    });
+    let finished: string[];
+
+    beforeEach(() => {
+        finished = [];
+        vi.stubEnv('TEST_TOKEN', 'token');
+        vi.mocked(ApifyClient).mockImplementation(function () {
+            return {
+                build: (buildId: string) => ({
+                    waitForFinish: async () => {
+                        if (buildId === first.actorFullName) return { status: 'FAILED', buildNumber: '0.99.1' };
+                        await later();
+                        finished.push(buildId);
+                        return { status: 'SUCCEEDED', buildNumber: '0.99.1' };
+                    },
+                    log: () => ({ get: async () => 'log' }),
+                }),
+            };
+        } as never);
+    });
+
+    afterEach(() => {
+        vi.unstubAllEnvs();
+    });
+
+    it('fails on a failed build only once the other builds finished', async () => {
+        await expect(
+            runAndSummarizeBuilds([first, sibling], 'BUILDS', async (config) => buildDataOf(config)),
+        ).rejects.toThrow('failed');
+        expect(finished).toStrictEqual([sibling.actorFullName]);
+    });
+
+    it('waits for the builds that started when another one could not be started', async () => {
+        await expect(
+            runAndSummarizeBuilds([first, sibling], 'BUILDS', async (config) => {
+                if (config === first) throw new Error('Refused to start');
+                await later();
+                return buildDataOf(config);
+            }),
+        ).rejects.toThrow('Refused to start');
+        expect(finished).toStrictEqual([sibling.actorFullName]);
     });
 });
 
@@ -416,7 +486,13 @@ describe('dry run', () => {
             await expect(runFixedBuilds()).rejects.toThrow('has the default build tag "latest"');
         });
 
-        it('allows the default build tag on the default version itself', async () => {
+        it('fails on the default build tag also when an earlier build made the test version the default one', async () => {
+            withTestVersion({ buildTag: 'latest' });
+            actorInfo.taggedBuilds = { latest: { buildId: 'pr-build', buildNumber: '0.99.1' } };
+            await expect(runFixedBuilds()).rejects.toThrow('has the default build tag "latest"');
+        });
+
+        it('allows the default build tag when the default version is asked for', async () => {
             withTestVersion();
             await expect(runFixedBuilds('default')).resolves.toMatchObject({ versionNumber: '0.1' });
         });

@@ -128,7 +128,9 @@ jobs:
             # The library never sees secrets it doesn't need
             # With use-pr-testing-branch, 0.99 builds from pr-testing as it is, and other PRs wait until this job
             # ends to publish there
+            # Skipped when there is nothing to build, like the publish step: pr-testing then holds another PR's code
             - name: Build
+              if: steps.affected.outputs.needs-build == 'true'
               # bash rather than the default shell, for pipefail
               shell: bash
               env:
@@ -151,6 +153,8 @@ jobs:
               id: result
               shell: bash
               run: |
+                  # Build was skipped: there is nothing to test
+                  [ -f builds.json ] || echo '[]' > builds.json
                   delimiter="BUILDS_$(openssl rand -hex 16)"
                   { echo "builds<<$delimiter"; cat builds.json; echo "$delimiter"; } >> "$GITHUB_OUTPUT"
                   echo "head=$(jq -r .head affected.json)" >> "$GITHUB_OUTPUT"

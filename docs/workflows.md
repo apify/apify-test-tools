@@ -122,6 +122,7 @@ How a run with it works:
    for the repository, with `queue: max`. GitHub queues the other runs' `platformBuild` jobs, up to 100, roughly in the
    order they started waiting, and shows them as waiting. The group is free as soon as the job ends, however it ends.
    Runs with nothing to build are queued too, so they wait while another run builds.
+   When a build fails, the job still waits for the run's other builds, which may not have cloned the branch yet.
 2. Once it has found the affected Actors, and before any dependency is installed, the run copies the PR's code to
    `apify-test-tools/pr-testing`. This is the only step that gets the GitHub token. A run with nothing to build skips
    it.
@@ -170,6 +171,18 @@ Until then, its build fails with a message that says so.
 
 To opt out, turn the input off and give the PR workflow a token that can change the Actors again. The next run points
 `0.99` back at the PR's branch.
+
+Why it works this way:
+
+- **The branch name isn't an input.** A typo could otherwise push PR code over a real branch, such as `master`.
+- **A job-wide queue instead of a lock of our own.** A lock kept in the branch's last commit handed over faster and let
+  runs with nothing to build skip the wait. But it needed much more code, a wait limit, and `actions: read` from every
+  caller. Queueing a separate job for only the push and the build would make every run wait for one more runner.
+- **`.github/` is left out of every commit**, not only when a PR changes it. The branch jumps between unrelated PRs,
+  so publishing a PR that is only behind `master` would already change workflow files.
+- **The branch only moves forward.** The queue is the only thing that should move it, so if it moved during a publish,
+  the run fails rather than replace code that another build may be cloning. Its history shows what each build of `0.99`
+  contained: every commit names its PR, the PR's commit and the run. Leave the branch out of any stale-branch cleanup.
 
 ## `public_push-build-latest.yaml`
 

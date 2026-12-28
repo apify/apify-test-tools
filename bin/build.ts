@@ -133,14 +133,15 @@ export const assertEnvVarsMatchDefaultVersion = (
 /**
  * Guards a build from a fixed branch (`build --source-branch`), which CI runs with a token that may only build. The
  * version must already exist, with its env vars and build tag, since creating it here would need a token that can
- * change the Actor and would leave both out. A test version must not carry the default build tag, or every build of
- * it would replace what users run.
+ * change the Actor and would leave both out. A version asked for by number must not carry the default build tag, or
+ * every build of it would replace what users run. That holds also when it is the default version: a single build of a
+ * test version with that tag makes it the default one.
  */
-export const assertFixedSourceVersion = (
+const assertFixedSourceVersion = (
     actorFullName: string,
     version: ApifyClientTypes.ActorVersion | undefined,
     versionNumber: string,
-    { defaultVersionNumber, defaultBuildTag }: { defaultVersionNumber: string; defaultBuildTag: string },
+    { isDefaultRequested, defaultBuildTag }: { isDefaultRequested: boolean; defaultBuildTag: string },
 ) => {
     if (!version) {
         throw new Error(
@@ -148,7 +149,7 @@ export const assertFixedSourceVersion = (
                 `default version's env vars and a build tag other than the default one.`,
         );
     }
-    if (versionNumber !== defaultVersionNumber && version.buildTag === defaultBuildTag) {
+    if (!isDefaultRequested && version.buildTag === defaultBuildTag) {
         throw new Error(
             `[${actorFullName}] Version ${versionNumber} has the default build tag "${defaultBuildTag}", so its ` +
                 `builds would go to users. Give it its own build tag in Apify Console.`,
@@ -474,6 +475,19 @@ export class ApifyBuilder {
     }
 }
 
+/**
+ * Like Promise.all, but fails only once every promise has settled, and logs every failure rather than just the first.
+ * A build that is still waiting to clone its source must not outlive this command: once the command ends, the PR
+ * workflow lets the next PR replace the code on the shared source branch.
+ */
+const settleAll = async <T>(promises: Promise<T>[]): Promise<T[]> => {
+    const results = await Promise.allSettled(promises);
+    const reasons = results.flatMap((result) => (result.status === 'rejected' ? [result.reason] : []));
+    if (reasons.length === 0) return Promise.all(promises);
+    for (const reason of reasons.slice(1)) logger.error(`[ERROR]: ${(reason as Error).message}`);
+    throw reasons[0];
+};
+
 export const waitAndSummarizeBuilds = async (
     startedBuilds: BuildData[],
     buildersMap: Map<string, ApifyBuilder>,
@@ -481,7 +495,7 @@ export const waitAndSummarizeBuilds = async (
 ): Promise<BuildData[]> => {
     logger.info('=========================================');
     logger.info(`FINISHED ${label}:`);
-    await Promise.all(
+    await settleAll(
         startedBuilds.map(async (buildData) => {
             const builder = buildersMap.get(buildData.actorFullName)!;
             await builder.waitForBuildToFinish(buildData.buildId);
@@ -508,11 +522,21 @@ export const runAndSummarizeBuilds = async (
     );
     logger.info('=========================================');
     logger.info(`STARTED ${label}:`);
-    const startedBuilds = await Promise.all(
-        actorConfigs.map(async (actorConfig) =>
-            buildOneActor(actorConfig, buildersByActorFullName.get(actorConfig.actorFullName)!),
-        ),
-    );
+    const startedBuilds: BuildData[] = [];
+    try {
+        await settleAll(
+            actorConfigs.map(async (actorConfig) => {
+                const builder = buildersByActorFullName.get(actorConfig.actorFullName)!;
+                startedBuilds.push(await buildOneActor(actorConfig, builder));
+            }),
+        );
+    } catch (error) {
+        // The builds that did start still have to be waited for, see settleAll
+        await waitAndSummarizeBuilds(startedBuilds, buildersByActorFullName, label).catch((waitError: Error) =>
+            logger.error(`[ERROR]: ${waitError.message}`),
+        );
+        throw error;
+    }
 
     return waitAndSummarizeBuilds(startedBuilds, buildersByActorFullName, label);
 };
@@ -574,11 +598,20 @@ export const runBuilds = async ({
             const targetVersionNumber =
                 versionNumber === DEFAULT_VERSION_KEYWORD ? defaultVersionNumber : versionNumber;
             const currentVersion = actorInfo.versions.find((v) => v.versionNumber === targetVersionNumber);
+            const isDefaultRequested = versionNumber === DEFAULT_VERSION_KEYWORD;
             if (isFixedSourceBranch) {
                 assertFixedSourceVersion(actorConfig.actorFullName, currentVersion, targetVersionNumber, {
-                    defaultVersionNumber,
+                    isDefaultRequested,
                     defaultBuildTag,
                 });
+            } else if (!isDefaultRequested && currentVersion?.buildTag === defaultBuildTag) {
+                // Only a warning: builds without a fixed source branch never checked this, so failing would break
+                // repositories that are set up this way
+                logger.warn(
+                    `[${actorConfig.actorFullName}] Version ${targetVersionNumber} has the default build tag ` +
+                        `"${defaultBuildTag}", so this build goes to users. If it's a test version, give it its own ` +
+                        'build tag in Apify Console.',
+                );
             }
             if (requireEnvVarsInSync) {
                 assertEnvVarsMatchDefaultVersion(

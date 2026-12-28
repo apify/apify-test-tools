@@ -11,7 +11,7 @@
 // something outside the queue moved it in between, this run fails instead of silently overwriting the code another
 // build may be cloning.
 //
-// What's published is the PR head's tree without .github (see getPrTestingTree), on top of the previous tip. GitHub
+// What's published is the PR head's tree without .github (see getTreeWithoutGithubDir), on top of the previous tip. GitHub
 // refuses changes from the workflow token to workflow files, and pr-testing jumps between unrelated PRs. Each commit
 // names its PR, the PR's head and the run that made it, so `git log` of the branch shows what every build of 0.99
 // contained.
@@ -25,7 +25,7 @@
 import process from 'node:process';
 import { pathToFileURL } from 'node:url';
 
-import { getPrTestingTree, PR_TESTING_BRANCH } from '../bin/git.js';
+import { getTreeWithoutGithubDir, PR_TESTING_BRANCH } from '../bin/git.js';
 import { GitCommandError, runGitCommand } from '../bin/utils.js';
 
 type RunAttempt = { runId: string; attempt: string };
@@ -160,7 +160,7 @@ export const createOperations = ({
             return runGitCommand(['rev-parse', '--verify', `${remoteRef}^{commit}`]);
         },
         createCommit: async (parent, message) => {
-            const tree = await getPrTestingTree('HEAD');
+            const tree = await getTreeWithoutGithubDir('HEAD');
             // The top-level entries are enough: GitHub has every subtree and file they point to
             const created = await writeGitData(
                 'POST',

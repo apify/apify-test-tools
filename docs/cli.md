@@ -286,8 +286,9 @@ The CLI leaves the check off by default, so a one-off build (for example, of a d
   workflow publishes them. Otherwise the build wouldn't contain the code the tests then check. Fetch or push the branch
   first.
 - The version exists. Creating it would leave out its env vars and build tag, which `build` doesn't set.
-- A version other than the default one doesn't have the default build tag (usually `latest`). Otherwise every build of
-  it would go to users.
+- A version given by number doesn't have the default build tag (usually `latest`), even if it's the default version.
+  Otherwise every build of it would go to users. Only `--version-number default` builds a version with that tag.
+  Without `--source-branch`, `build` only warns about it.
 
 With these, a detached `HEAD` is fine.
 

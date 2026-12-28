@@ -5,7 +5,7 @@ import path from 'node:path';
 
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 
-import { assertBranchHoldsHead, getPrTestingTree, isSameGitSource } from '../../../bin/git.js';
+import { assertBranchHoldsHead, getTreeWithoutGithubDir, isSameGitSource } from '../../../bin/git.js';
 
 describe('isSameGitSource', () => {
     it('matches the same repository and branch in another URL form', () => {
@@ -67,7 +67,7 @@ describe('pr-testing trees on a real repository', () => {
     });
 
     it('leaves the top-level .github out of the tree, and nothing else', async () => {
-        const tree = await getPrTestingTree('HEAD');
+        const tree = await getTreeWithoutGithubDir('HEAD');
         expect(git('ls-tree', '-r', '--name-only', tree)).toBe('actors/a/.github/keep');
         // The index and working tree are untouched
         expect(git('status', '--porcelain')).toBe('');
@@ -81,7 +81,7 @@ describe('pr-testing trees on a real repository', () => {
         git('update-ref', 'refs/remotes/origin/same', 'HEAD');
         await expect(assertBranchHoldsHead('same')).resolves.toBeUndefined();
 
-        const stripped = git('commit-tree', await getPrTestingTree('HEAD'), '-m', 'stripped');
+        const stripped = git('commit-tree', await getTreeWithoutGithubDir('HEAD'), '-m', 'stripped');
         git('update-ref', 'refs/remotes/origin/stripped', stripped);
         await expect(assertBranchHoldsHead('stripped')).resolves.toBeUndefined();
     });

@@ -41,17 +41,6 @@ describe('build and notify CLI', () => {
         expect(result.stderr).toContain('Missing required argument: version-number');
     });
 
-    it('builds nothing for an empty list from a fixed source branch, without needing the branch', () => {
-        const result = runBuild('{"actors":[]}', [
-            '--version-number',
-            '0.99',
-            '--source-branch',
-            'apify-test-tools/pr-testing',
-        ]);
-        expect(result.status, result.stderr).toBe(0);
-        expect(JSON.parse(result.stdout)).toStrictEqual([]);
-    });
-
     it('takes --wait-until docker-build', () => {
         const result = runBuild('{"actors":[]}', ['--version-number', '0.99', '--wait-until', 'docker-build']);
         expect(result.status, result.stderr).toBe(0);

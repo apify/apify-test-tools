@@ -214,19 +214,20 @@ describe('createTestRunners()', () => {
         },
         {
             name: 'no flag without a message, which the API rejects',
-            status: { statusMessage: null, isStatusMessageTerminal: true },
+            status: { isStatusMessageTerminal: true },
             expected: {},
         },
     ])('should keep the status message when sharing the run: $name', async ({ status, expected }) => {
         // Arrange
-        actorCallMock.mockResolvedValueOnce({ id: 'fake-run-id', ...status } as unknown as ActorRun);
-        vi.spyOn(ApifyClient.prototype, 'actor').mockReturnValue({
-            call: actorCallMock as ActorClient['call'],
-            get: vi.fn(async () => ({ defaultRunOptions: {} }) as Actor) as ActorClient['get'],
-        } as ActorClient);
+        const client = new ApifyClient({ token: 'fake-token' });
+        const actor = client.actor('123');
+        vi.spyOn(client, 'actor').mockReturnValue(actor);
+        vi.spyOn(actor, 'get').mockResolvedValue(undefined);
+        vi.spyOn(actor, 'call');
+        vi.mocked(actor.call, { partial: true }).mockResolvedValue({ id: 'fake-run-id', ...status });
 
         // Act
-        await createTestRunners(new ApifyClient({ token: 'fake-token' }), testContext, async () => ({
+        await createTestRunners(client, testContext, async () => ({
             actorId: '123',
         })).run({ input: {} });
 

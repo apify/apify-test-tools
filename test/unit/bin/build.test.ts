@@ -69,6 +69,13 @@ describe('assertRepoUrlMatchesDefaultVersion', () => {
         ).not.toThrow();
     });
 
+    it('should say which permission is missing when Apify leaves out the Git URL', () => {
+        const { gitRepoUrl: _gitRepoUrl, ...unreadable } = defaultVersion as ApifyClientTypes.ActorVersionGitRepo;
+        expect(() =>
+            assertRepoUrlMatchesDefaultVersion(ACTOR, unreadable as ApifyClientTypes.ActorVersion, REPO_URL),
+        ).toThrow(/Git URL of version 0\.1.*lacks the Read permission/);
+    });
+
     it('should throw when the remote points to a different repository', () => {
         expect(() => assertRepoUrlMatchesDefaultVersion(ACTOR, defaultVersion, 'git@github.com:fork/repo')).toThrow(
             'Repository mismatch',
@@ -479,6 +486,11 @@ describe('dry run', () => {
             await expect(runFixedBuilds()).rejects.toThrow(
                 "Version 0.99 doesn't exist. Create it once in Apify Console",
             );
+        });
+
+        it('says which permission is missing when Apify leaves out the Git URL of the test version', async () => {
+            withTestVersion({ gitRepoUrl: undefined } as Partial<ApifyClientTypes.ActorVersion>);
+            await expect(runFixedBuilds()).rejects.toThrow(/Git URL of version 0\.99.*lacks the Read permission/);
         });
 
         it('fails when the test version carries the default build tag', async () => {

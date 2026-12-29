@@ -631,6 +631,12 @@ describe('runBuilds with a source that Apify hides from the token', () => {
         expect(updateVersion).not.toHaveBeenCalled();
     });
 
+    it('says in a dry run that it cannot see where the version points', async () => {
+        await expect(run({ dryRun: true })).resolves.toMatchObject({
+            builds: [{ updatesVersion: false, isSourceHidden: true }],
+        });
+    });
+
     it('fails when the build cloned another commit, e.g. since the version points at another branch', async () => {
         gitCommitId = OTHER_COMMIT;
         await expect(run()).rejects.toThrow(`was built from commit ${OTHER_COMMIT}, not from ${COMMIT}`);

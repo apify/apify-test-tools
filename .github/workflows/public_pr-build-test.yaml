@@ -53,6 +53,9 @@ jobs:
     platformBuild:
         if: ${{ !inputs.skip-platform-tests }}
         runs-on: ubuntu-latest
+        # A hung build would otherwise hold the queue below for GitHub's default of 6 hours. Waiting in the queue
+        # doesn't count, only the time the job runs.
+        timeout-minutes: 30
         # With build-from-fixed-branch, only one run at a time may use the branch, from its push until its builds have
         # cloned it. So this job is in one concurrency group for the whole repository, and `queue: max` makes GitHub
         # queue the other runs' jobs (up to 100) in the order they started waiting, instead of cancelling all but the

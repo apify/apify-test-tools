@@ -19,8 +19,10 @@ const group = (fields: Record<string, unknown> = {}) => ({
 });
 
 describe('grouped Actor config', () => {
-    it('flags unknown Actor fields in the editor schema', () => {
+    it('flags unknown top-level, group, and Actor fields in the editor schema', () => {
         const schema = z.toJSONSchema(ConfigFileSchema, { target: 'draft-07', io: 'input' });
+        expect(schema).toHaveProperty('additionalProperties', false);
+        expect(schema).toHaveProperty('properties.groups.additionalProperties.additionalProperties', false);
         expect(schema).toHaveProperty(
             'properties.groups.additionalProperties.properties.actors.items.additionalProperties',
             false,

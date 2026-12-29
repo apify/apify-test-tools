@@ -21,3 +21,9 @@ export const logger = {
     warn: (...args: unknown[]): void => write('warn', args),
     error: (...args: unknown[]): void => write('error', args),
 };
+
+export const debug = (message: string | (() => string), ...args: unknown[]): void => {
+    if (currentLevel !== 'debug') return;
+    const text = typeof message === 'function' ? message() : message;
+    if (text) logger.debug(text, ...args);
+};

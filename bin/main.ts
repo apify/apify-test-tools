@@ -8,6 +8,7 @@ import { hideBin } from 'yargs/helpers';
 
 import { getAffectedActors } from './affected-actors.js';
 import { buildOrReuseActors, DEFAULT_VERSION_KEYWORD, deleteOldBuilds } from './build.js';
+import { commandLogger } from './command-logger.js';
 import { runBuildsFromLocal } from './from-local-files/build-from-local.js';
 import { logger, logLevels } from './logger.js';
 import { notify, notifyOnChoices } from './notify.js';
@@ -185,7 +186,7 @@ await yargs()
         'Find the Actors whose context changed in a commit range ending at the checked-out HEAD',
         (y) => y.options(affectedRangeOptions).options(actorSelectionOptions),
         async (args) => {
-            writeJson(await getAffectedActors(args));
+            writeJson(await getAffectedActors(args, commandLogger));
         },
     )
     .command(

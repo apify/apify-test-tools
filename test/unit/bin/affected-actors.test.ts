@@ -8,9 +8,12 @@ import { afterAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { getAffectedActors } from '../../../bin/affected-actors.js';
 import * as DiffChanges from '../../../bin/diff-changes.js';
 import * as Git from '../../../bin/git.js';
+import * as StoredBuilds from '../../../bin/stored-builds.js';
 import type { ActorConfig, Commit } from '../../../bin/types.js';
 import * as LoadConfig from '../../../bin/utils/config/load-config.js';
 import { ExistingDir, ExistingFile, RelativeDir, RelativeFile } from '../../../bin/utils/path/repo-relative.js';
+
+const logger = { info: vi.fn(), warn: vi.fn(), error: vi.fn() };
 
 const originalCwd = process.cwd();
 const fixtureRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'apify-affected-actors-'));
@@ -51,11 +54,13 @@ describe('getAffectedActors', () => {
     let changedActorsSpy: MockInstance;
 
     beforeEach(() => {
+        vi.clearAllMocks();
+
         vi.spyOn(LoadConfig, 'readConfigFile').mockResolvedValue([actorA, actorB]);
         vi.spyOn(LoadConfig, 'readRepoSettings').mockResolvedValue({ platformTestsGlob: 'test/platform/**' });
         changedActorsSpy = vi
             .spyOn(DiffChanges, 'getChangedActors')
-            .mockResolvedValue({ functional: [actorA], cosmetic: [actorB], test: [] });
+            .mockResolvedValue({ unmatchedTests: [], functional: [actorA], cosmetic: [actorB], test: [] });
         vi.spyOn(Git, 'resolveCommitSha').mockResolvedValue(headSha);
         vi.spyOn(Git, 'getChangedFilesBetween').mockResolvedValue(changedFiles);
         vi.spyOn(Git, 'getChangelogAdditions').mockResolvedValue('- Added foo');
@@ -63,9 +68,11 @@ describe('getAffectedActors', () => {
 
     it('requires --base or --since', async () => {
         const options = { ...selection };
-        await expect(getAffectedActors(options)).rejects.toThrow('Pass --base, --since, or both');
+        await expect(getAffectedActors(options, logger)).rejects.toThrow('Pass --base, --since, or both');
         // An empty --since (e.g. from an empty cache file) counts as not passed
-        await expect(getAffectedActors({ ...options, since: '' })).rejects.toThrow('Pass --base, --since, or both');
+        await expect(getAffectedActors({ ...options, since: '' }, logger)).rejects.toThrow(
+            'Pass --base, --since, or both',
+        );
     });
 
     describe('with --base', () => {
@@ -80,8 +87,13 @@ describe('getAffectedActors', () => {
         it("inspects the branch's own changes, from where it forked from or last merged --base", async () => {
             const findCommitSpy = vi.spyOn(Git, 'findCommitSha');
 
-            const result = await getAffectedActors({ base: 'origin/master', ...selection });
+            const result = await getAffectedActors({ base: 'origin/master', ...selection }, logger);
 
+            // we had a bug where the branch's own changes were inspected twice
+            // once for the branch and once for the --since comparison
+            // both with the same ranges
+            expect(Git.getChangedFilesBetween).toHaveBeenCalledTimes(1);
+            expect(changedActorsSpy).toHaveBeenCalledTimes(1);
             expect(result).toStrictEqual({
                 version: 1,
                 head: headSha,
@@ -123,16 +135,62 @@ describe('getAffectedActors', () => {
                 branch: DiffChanges.ChangedActors,
                 sinceValidated: DiffChanges.ChangedActors,
             ) => {
-                changedActorsSpy.mockImplementation(async ({ range }) =>
-                    range.fromRef === sinceSha ? sinceValidated : branch,
+                changedActorsSpy.mockImplementation(async ({ range }) => ({
+                    unmatchedTests: [],
+                    ...(range.fromRef === sinceSha ? sinceValidated : branch),
+                }));
+                const result = await getAffectedActors(
+                    { base: 'origin/master', since: sinceSha, ...selection },
+                    logger,
                 );
-                const result = await getAffectedActors({ base: 'origin/master', since: sinceSha, ...selection });
                 return {
                     functional: result.functionallyChangedActors.map(({ actorFullName }) => actorFullName),
                     cosmetic: result.cosmeticallyChangedActors.map(({ actorFullName }) => actorFullName),
                     test: result.testChangedActors.map(({ actorFullName }) => actorFullName),
                 };
             };
+
+            it('explains why neither comparison selects an Actor for testing', async () => {
+                await getNarrowed(
+                    { functional: [actorA], cosmetic: [], test: [] },
+                    { functional: [actorB], cosmetic: [], test: [] },
+                );
+                expect(Git.getChangedFilesBetween).toHaveBeenCalledTimes(2);
+                expect(logger.info).toHaveBeenCalledWith(
+                    expect.stringContaining('PR changes relative to origin/master'),
+                );
+                expect(logger.info).toHaveBeenCalledWith(expect.stringContaining('Changes since the last validation'));
+                expect(logger.info).toHaveBeenCalledWith('  Skip (already validated): owner/a');
+                expect(logger.info).toHaveBeenCalledWith('  Skip (no changes on this PR): owner/b');
+                expect(logger.info).toHaveBeenLastCalledWith('No Actors selected for building or testing.');
+            });
+
+            it('distinguishes stored and default builds without counting cosmetic changes twice', async () => {
+                vi.spyOn(StoredBuilds, 'readStoredBuilds').mockResolvedValueOnce({
+                    builds: [{ actorFullName: 'owner/a', buildId: 'b1', actorRawId: 'a', buildNumber: '0.99.4' }],
+                });
+                await getNarrowed(
+                    { functional: [actorA], cosmetic: [actorB], test: [actorA, actorB] },
+                    { functional: [], cosmetic: [actorB], test: [actorA, actorB] },
+                );
+                expect(logger.info).toHaveBeenCalledWith(expect.stringContaining('owner/a (0.99.4)'));
+                expect(logger.info).toHaveBeenCalledWith(expect.stringMatching(/default build.*owner\/b/));
+                expect(logger.info).not.toHaveBeenCalledWith(expect.stringContaining('Skip'));
+                expect(logger.info).toHaveBeenLastCalledWith(
+                    'Actors to test: 2. New builds required: 0. Existing builds to try: 2.',
+                );
+            });
+
+            it('warns once when both comparisons include the same unmatched test', async () => {
+                changedActorsSpy.mockResolvedValue({
+                    functional: [],
+                    cosmetic: [],
+                    test: [],
+                    unmatchedTests: ['test/platform/a.ts'],
+                });
+                await getAffectedActors({ base: 'origin/master', since: sinceSha, ...selection }, logger);
+                expect(logger.warn).toHaveBeenCalledExactlyOnceWith(expect.stringContaining('test/platform/a.ts'));
+            });
 
             it('classifies the changes since --since separately', async () => {
                 await getNarrowed(
@@ -148,7 +206,10 @@ describe('getAffectedActors', () => {
             });
 
             it('still describes the whole branch', async () => {
-                const result = await getAffectedActors({ base: 'origin/master', since: sinceSha, ...selection });
+                const result = await getAffectedActors(
+                    { base: 'origin/master', since: sinceSha, ...selection },
+                    logger,
+                );
                 expect(result.commits).toStrictEqual(commits);
                 expect(result.changedFiles).toStrictEqual(changedFiles);
                 expect(Git.getChangelogAdditions).toHaveBeenCalledWith(mergeBaseSha, headSha, changedFiles, [
@@ -220,15 +281,18 @@ describe('getAffectedActors', () => {
             });
 
             it.each([
+                ['matches the merge base', mergeBaseSha],
                 ['is HEAD (a rerun)', headSha],
                 ['is not in the local history', undefined],
             ])('checks the whole branch when --since %s', async (_, found) => {
                 vi.spyOn(Git, 'findCommitSha').mockResolvedValue(found);
-                const result = await getAffectedActors({ base: 'origin/master', since: sinceSha, ...selection });
+                const result = await getAffectedActors(
+                    { base: 'origin/master', since: sinceSha, ...selection },
+                    logger,
+                );
                 expect(result.functionallyChangedActors).toStrictEqual([{ actorFullName: 'owner/a' }]);
-                // With no usable validated commit, the "since" diff falls back to the same range as the
-                // base diff, so getChangedActors runs twice for identical ranges instead of once.
-                expect(changedActorsSpy).toHaveBeenCalledTimes(2);
+                expect(changedActorsSpy).toHaveBeenCalledTimes(1);
+                expect(Git.getChangedFilesBetween).toHaveBeenCalledTimes(1);
             });
         });
     });
@@ -243,8 +307,10 @@ describe('getAffectedActors', () => {
         });
 
         it('inspects everything after --since up to HEAD', async () => {
-            const result = await getAffectedActors({ since: 'HEAD~2', ...selection });
+            const result = await getAffectedActors({ since: 'HEAD~2', ...selection }, logger);
 
+            expect(Git.getChangedFilesBetween).toHaveBeenCalledTimes(1);
+            expect(changedActorsSpy).toHaveBeenCalledTimes(1);
             expect(result).toStrictEqual({
                 version: 1,
                 head: headSha,
@@ -256,6 +322,8 @@ describe('getAffectedActors', () => {
                 cosmeticallyChangedActors: [{ actorFullName: 'owner/b' }],
                 testChangedActors: [],
             });
+            expect(logger.info).toHaveBeenCalledWith('  Release (cosmetic changes): owner/b');
+            expect(logger.info).toHaveBeenLastCalledWith('Actors selected for release: 2');
             expect(resolveBaseSpy).toHaveBeenCalledWith('HEAD~2');
             expect(commitsBetweenSpy).toHaveBeenCalledWith(sinceSha, headSha);
             expect(Git.getChangedFilesBetween).toHaveBeenCalledWith(sinceSha, headSha);
@@ -267,7 +335,7 @@ describe('getAffectedActors', () => {
 
         it("passes only the selected actors' resolved changelogs to extraction", async () => {
             vi.mocked(LoadConfig.readConfigFile).mockResolvedValue([actorB]);
-            await getAffectedActors({ since: 'HEAD~2', actors: ['owner/b'], ignore: [] });
+            await getAffectedActors({ since: 'HEAD~2', actors: ['owner/b'], ignore: [] }, logger);
             expect(LoadConfig.readConfigFile).toHaveBeenCalledWith({ actors: ['owner/b'], ignore: [] });
             expect(Git.getChangelogAdditions).toHaveBeenCalledWith(sinceSha, headSha, changedFiles, [changelog]);
         });
@@ -276,7 +344,7 @@ describe('getAffectedActors', () => {
             vi.mocked(LoadConfig.readConfigFile).mockResolvedValue([
                 { ...actorA, actorJson: { ...actorA.actorJson, changelog: undefined } },
             ]);
-            await getAffectedActors({ since: 'HEAD~2', ...selection });
+            await getAffectedActors({ since: 'HEAD~2', ...selection }, logger);
             expect(Git.getChangelogAdditions).toHaveBeenCalledWith(sinceSha, headSha, changedFiles, []);
         });
     });

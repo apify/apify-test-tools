@@ -31,6 +31,25 @@ export default [
         },
     },
     {
+        files: ['**/*.ts'],
+        ignores: ['bin/main.ts'],
+        rules: {
+            'no-restricted-imports': [
+                'error',
+                {
+                    patterns: [
+                        {
+                            group: ['**/command-logger', '**/command-logger.*'],
+                            allowTypeImports: true,
+                            message:
+                                'Only bin/main.ts imports the command logger. Pass it explicitly or import debug from logger.js.',
+                        },
+                    ],
+                },
+            ],
+        },
+    },
+    {
         files: ['lib/**/*.ts'],
         rules: {
             // The importable library has its own diagnostics, independent of CLI logging.

@@ -263,7 +263,7 @@ const main = async () => {
         }),
         message: formatCommitMessage({ repository, prNumber: requireEnv('PR_NUMBER'), headSha, run }),
     });
-    // For `build --source-commit`, which checks that Apify cloned this commit
+    // For `build --source-commit`, which checks that Apify built this commit
     await fs.appendFile(requireEnv('GITHUB_OUTPUT'), `commit=${commit}\n`);
 };
 

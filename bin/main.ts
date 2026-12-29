@@ -117,8 +117,8 @@ const sourceBranchOptions = {
         type: 'string',
         implies: 'source-branch',
         describe:
-            'The full SHA of the commit --source-branch is expected to be at. Fail when a build clones another one, ' +
-            'e.g. because the branch moved in between',
+            'The full SHA of the commit --source-branch is expected to be at. Fail when a build was built from ' +
+            'another one, e.g. because its version points elsewhere or the branch moved in between',
         coerce: (value: string | undefined) => {
             if (value !== undefined && !/^[0-9a-f]{40}$/.test(value)) {
                 throw new Error(`--source-commit must be a full commit SHA, got "${value}"`);

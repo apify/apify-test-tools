@@ -37,15 +37,13 @@ describe('waitAndSummarizeBuilds', () => {
         expect(BuildProgress.waitForDockerBuildToStart).not.toHaveBeenCalled();
     });
 
-    it('also checks the cloned commit when it knows which one it must be', async () => {
-        const { builder, builders } = fakeBuilder();
-        await waitAndSummarizeBuilds([BUILD], builders, 'BUILDS', {
-            sourceCommit: 'abc123',
+    it('hands each finished build to the check, and fails when that throws', async () => {
+        const { builders } = fakeBuilder();
+        const onBuilt = vi.fn(() => {
+            throw new Error('Wrong commit');
         });
-        expect(BuildProgress.waitForDockerBuildToStart).toHaveBeenCalledWith({ id: 'client' }, BUILD, {
-            sourceCommit: 'abc123',
-        });
-        expect(builder.waitForBuildToFinish).toHaveBeenCalled();
+        await expect(waitAndSummarizeBuilds([BUILD], builders, 'BUILDS', { onBuilt })).rejects.toThrow('Wrong commit');
+        expect(onBuilt).toHaveBeenCalledWith(BUILD, {});
     });
 
     it('returns once the Docker builds have started, marking the builds unfinished', async () => {
@@ -56,7 +54,9 @@ describe('waitAndSummarizeBuilds', () => {
                 sourceCommit: 'abc123',
             }),
         ).resolves.toStrictEqual([{ ...BUILD, finished: false }]);
-        expect(BuildProgress.waitForDockerBuildToStart).toHaveBeenCalled();
+        expect(BuildProgress.waitForDockerBuildToStart).toHaveBeenCalledWith({ id: 'client' }, BUILD, {
+            sourceCommit: 'abc123',
+        });
         expect(builder.waitForBuildToFinish).not.toHaveBeenCalled();
     });
 });

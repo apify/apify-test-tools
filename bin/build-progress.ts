@@ -77,8 +77,9 @@ export const waitForDockerBuildToStart = async (
         ) {
             throw new Error(
                 `[BUILD][${actorFullName}]: Build ${buildNumber} (${buildId}) built commit ${clonedCommit}, but ` +
-                    `it should have built ${sourceCommit}. Something else changed the branch before the build ` +
-                    `cloned it, so the build doesn't have the code to test. Run the workflow again.`,
+                    `it should have built ${sourceCommit}, so it doesn't have the code to test. Either its version ` +
+                    `doesn't build from the right branch, which you can check in Apify Console, or something else ` +
+                    `moved the branch before the build cloned it.`,
             );
         }
 

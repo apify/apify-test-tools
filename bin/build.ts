@@ -5,7 +5,7 @@ import type * as ApifyClientTypes from 'apify-client';
 import { ActorSourceType, ApifyApiError, ApifyClient } from 'apify-client';
 
 import { waitForDockerBuildToStart } from './build-progress.js';
-import { getCurrentBranch, isSameGitSource, normalizeRepoUrl, resolveRepoUrl } from './git.js';
+import { getCurrentBranch, isSameGitSource, normalizeRepoUrl, resolveCommitSha, resolveRepoUrl } from './git.js';
 import { logger } from './logger.js';
 import type { BuildTarget } from './stdin-input.js';
 import type { ActorConfig, BuildData, DryRunPlan, ExistingBuild } from './types.js';
@@ -17,6 +17,8 @@ type BuildPrActorOptions = {
     actorInfo: ApifyClientTypes.Actor;
     // False when the version already builds from gitRepoUrl, so building needs no permission to change the Actor
     updatesVersion: boolean;
+    // True when the version is built as it is without knowing its source, which Apify hides from the token
+    trustsHiddenSource: boolean;
 };
 
 // `build-from-local` zips are only read while their build starts; a week covers looking back at a recent one
@@ -62,26 +64,20 @@ export const resolveDefaultVersion = (actorFullName: string, actorInfo: ApifyCli
 };
 
 /**
- * Apify leaves the Git URL out of a version, rather than refusing the request, when the token can't view the Actor's
- * source.
+ * Whether Apify hides the version's source from the token. A token with limited permissions gets a Git version without
+ * its Git URL and env vars, even with the Read permission on the Actor, and nothing in the response says so.
  */
-const assertGitUrlReadable = (
-    actorFullName: string,
-    { versionNumber, sourceType, ...source }: ApifyClientTypes.ActorVersion,
-) => {
-    if (sourceType !== ActorSourceType.GitRepo || ('gitRepoUrl' in source && source.gitRepoUrl)) return;
-    throw new Error(
-        `[${actorFullName}] Apify didn't return the Git URL of version ${versionNumber}, so it can't be checked. The ` +
-            'token most likely lacks the Read permission on the Actor, which it needs next to Build.',
-    );
-};
+const isSourceHidden = (version: ApifyClientTypes.ActorVersion | undefined): boolean =>
+    version?.sourceType === ActorSourceType.GitRepo &&
+    !(version as Partial<ApifyClientTypes.ActorVersionGitRepo>).gitRepoUrl;
 
 /**
  * Guards against building an Actor from a different repository than it is published from, e.g. when the
  * local `origin` remote is a fork or a mirror. Every build overwrites the version's Git URL, so building
  * from the wrong remote would silently repoint the Actor. The default version is the source of truth
  * since it is what users run. Skipped when the repo URL is passed explicitly, which is how you move an
- * Actor to a new repository on purpose.
+ * Actor to a new repository on purpose, and with a warning when Apify hides the Git URL: a token that can't
+ * see it can't change it either.
  */
 export const assertRepoUrlMatchesDefaultVersion = (
     actorFullName: string,
@@ -99,7 +95,13 @@ export const assertRepoUrlMatchesDefaultVersion = (
                 `not "${ActorSourceType.GitRepo}". ${ACTOR_SETUP_REQUIREMENT}`,
         );
     }
-    assertGitUrlReadable(actorFullName, defaultVersion);
+    if (isSourceHidden(defaultVersion)) {
+        logger.warn(
+            `[${actorFullName}] Apify hides the Git URLs of the Actor's versions from this token, so the repository ` +
+                'could not be checked.',
+        );
+        return;
+    }
     if (normalizeRepoUrl(defaultVersion.gitRepoUrl) !== normalizeRepoUrl(repoUrl)) {
         throw new Error(
             `[${actorFullName}] Repository mismatch: the git remote "origin" is ${repoUrl} but default version ` +
@@ -115,7 +117,8 @@ const getEnvVarNames = (version: ApifyClientTypes.ActorVersion | undefined): str
 /**
  * Guards against testing an Actor with different env vars than users run it with, e.g. a variable added to
  * the default version but not to the test version, which would make the tests pass or fail for the wrong
- * reason. Only names are compared because the API doesn't return secret values.
+ * reason. Only names are compared because the API doesn't return secret values. When Apify hides the names too, it only
+ * warns: failing would make every repository with a limited token turn the check off.
  */
 export const assertEnvVarsMatchDefaultVersion = (
     actorFullName: string,
@@ -128,7 +131,16 @@ export const assertEnvVarsMatchDefaultVersion = (
             `[${actorFullName}] The version of the default build no longer exists. ${ACTOR_SETUP_REQUIREMENT}`,
         );
     }
+    if (versionNumber === defaultVersion.versionNumber) return;
     const version = actorInfo.versions.find((v) => v.versionNumber === versionNumber);
+    if (isSourceHidden(defaultVersion) || isSourceHidden(version)) {
+        logger.warn(
+            `[${actorFullName}] Apify hides the env vars of the Actor's versions from this token, so they could NOT be ` +
+                `checked. Make sure that version ${versionNumber} has the same ones as default version ` +
+                `${defaultVersion.versionNumber}, or the tests may pass or fail for the wrong reason.`,
+        );
+        return;
+    }
     const defaultNames = getEnvVarNames(defaultVersion);
     const names = getEnvVarNames(version);
     const missing = defaultNames.filter((name) => !names.includes(name));
@@ -166,8 +178,6 @@ const assertFixedSourceVersion = (
                 `default version's env vars and a build tag other than the default one.`,
         );
     }
-    // Without the URL, a version that already builds from the branch would look like one to update
-    assertGitUrlReadable(actorFullName, version);
     if (!isDefaultRequested && version.buildTag === defaultBuildTag) {
         throw new Error(
             `[${actorFullName}] Version ${versionNumber} has the default build tag "${defaultBuildTag}", so its ` +
@@ -285,7 +295,7 @@ export class ApifyBuilder {
                 throw explainVersionUpdateError(error, this.actorFullName, versionNumber, gitRepoUrl);
             }
         } else {
-            logger.info(`[${this.actorFullName}]: Version ${versionNumber} already has this source, building it as is`);
+            logger.info(`[${this.actorFullName}]: Building version ${versionNumber} as it is`);
         }
 
         // We also get back actId so the testing actor can both match by actor ID and name
@@ -505,9 +515,10 @@ type WaitOptions = {
     // platform's actor.json and schema checks, with the builds marked `finished: false`. `test` waits for those
     // before running the tests.
     waitUntil?: WaitUntil;
-    // The commit each build must clone, checked in either mode, see waitForDockerBuildToStart. Unset, the cloned
-    // commit isn't checked.
+    // With 'docker-build', the commit each build must clone, see waitForDockerBuildToStart
     sourceCommit?: string;
+    // With 'finished', checks a build that succeeded, and fails the command by throwing
+    onBuilt?: (buildData: BuildData, build: ApifyClientTypes.Build) => void;
 };
 
 /**
@@ -527,19 +538,19 @@ export const waitAndSummarizeBuilds = async (
     startedBuilds: BuildData[],
     buildersMap: Map<string, ApifyBuilder>,
     label: string,
-    { waitUntil = 'finished', sourceCommit }: WaitOptions = {},
+    { waitUntil = 'finished', sourceCommit, onBuilt }: WaitOptions = {},
 ): Promise<BuildData[]> => {
     logger.info('=========================================');
     logger.info(`${waitUntil === 'docker-build' ? 'STARTED DOCKER BUILD OF' : 'FINISHED'} ${label}:`);
     await settleAll(
         startedBuilds.map(async (buildData) => {
             const builder = buildersMap.get(buildData.actorFullName)!;
-            if (waitUntil === 'docker-build' || sourceCommit) {
-                await waitForDockerBuildToStart(builder.buildClient(buildData.buildId), buildData, {
-                    sourceCommit,
-                });
+            if (waitUntil === 'docker-build') {
+                await waitForDockerBuildToStart(builder.buildClient(buildData.buildId), buildData, { sourceCommit });
+                return;
             }
-            if (waitUntil === 'finished') await builder.waitForBuildToFinish(buildData.buildId);
+            const build = await builder.waitForBuildToFinish(buildData.buildId);
+            onBuilt?.(buildData, build);
         }),
     );
 
@@ -587,6 +598,34 @@ export const runAndSummarizeBuilds = async (
     return waitAndSummarizeBuilds(startedBuilds, buildersByActorFullName, label, waitOptions);
 };
 
+/**
+ * Why a build may have the wrong code, or undefined when it cloned `expectedCommit`. Unlike the version's Git URL, the
+ * commit is visible to every token that can read the build.
+ */
+const describeWrongCommit = (
+    { actorFullName, buildNumber }: BuildData,
+    build: ApifyClientTypes.Build,
+    expectedCommit: string,
+    branch: string,
+): { message: string; isKnown: boolean } | undefined => {
+    // Missing in the client's types
+    const { gitCommitId } = build as ApifyClientTypes.Build & { gitCommitId?: string };
+    if (gitCommitId === expectedCommit) return undefined;
+    if (!gitCommitId) {
+        return {
+            message: `[${actorFullName}] Apify didn't return the commit of build ${buildNumber}, so it could not be checked.`,
+            isKnown: false,
+        };
+    }
+    return {
+        message:
+            `[${actorFullName}] Build ${buildNumber} was built from commit ${gitCommitId}, not from ${expectedCommit}. ` +
+            `Either its version doesn't build from the branch ${branch} of this repository, which you can check in ` +
+            'Apify Console, or something else moved the branch before the build cloned it.',
+        isKnown: true,
+    };
+};
+
 type GitBuildPlan = {
     actorFullName: string;
     versionNumber: string;
@@ -606,22 +645,25 @@ type RunBuildsOptions = {
     // True when branch is a fixed source branch (--source-branch) rather than the checked-out one, see
     // assertFixedSourceVersion
     isFixedSourceBranch?: boolean;
+    // The commit every build must clone. Unset, only a default version with a hidden source is compared, with HEAD
+    sourceCommit?: string;
     dryRun: boolean;
     // See assertEnvVarsMatchDefaultVersion
     requireEnvVarsInSync?: boolean;
-} & WaitOptions;
+    waitUntil?: WaitUntil;
+};
 
 export const runBuilds = async ({
     repoUrl,
     shouldVerifyRepoUrl,
     branch,
     isFixedSourceBranch = false,
+    sourceCommit,
     actorConfigs,
     versionNumber,
     dryRun,
     requireEnvVarsInSync = false,
     waitUntil,
-    sourceCommit,
 }: RunBuildsOptions): Promise<BuildData[] | DryRunPlan<GitBuildPlan>> => {
     // Fetched once per Actor and reused for the checks, the version numbers and the build itself
     const buildConfigs: BuildPrActorOptions[] = await Promise.all(
@@ -677,16 +719,21 @@ export const runBuilds = async ({
             }
             // Rewriting a version with the source it already has changes nothing, and skipping it is what lets a token
             // that may only build build a version that points at the right branch, e.g. the default one at master
-            const updatesVersion = !(
+            const hasSource =
                 currentVersion?.sourceType === ActorSourceType.GitRepo &&
-                isSameGitSource(currentVersion.gitRepoUrl, gitRepoUrl)
-            );
+                isSameGitSource(currentVersion.gitRepoUrl, gitRepoUrl);
+            // A token that can't see the source can't change it either, so a version expected to stay on one branch is
+            // built as it is, and the commit it was built from is checked instead. Any other build has to point the
+            // version somewhere new, which fails with a message that says so
+            const trustsHiddenSource =
+                isSourceHidden(currentVersion) && shouldVerifyRepoUrl && (isFixedSourceBranch || isDefaultRequested);
             return {
                 actorConfig,
                 actorInfo,
                 gitRepoUrl,
                 versionNumber: targetVersionNumber,
-                updatesVersion,
+                updatesVersion: !hasSource && !trustsHiddenSource,
+                trustsHiddenSource,
             };
         }),
     );
@@ -711,28 +758,41 @@ export const runBuilds = async ({
         buildConfigs.map((buildConfig) => [buildConfig.actorConfig.actorFullName, buildConfig]),
     );
 
-    return runAndSummarizeBuilds(
-        actorConfigs,
-        'BUILDS',
-        async (actorConfig, builder) => {
-            const buildConfig = buildConfigsByActorFullName.get(actorConfig.actorFullName)!;
-            // No buildTag: the version keeps the one it has, so its build gets the tag the version already gives it
-            const actorVersion: ApifyClientTypes.ActorVersion = {
-                versionNumber: buildConfig.versionNumber,
-                gitRepoUrl: buildConfig.gitRepoUrl,
-                sourceType: ActorSourceType.GitRepo,
-            };
-            // Always with the Docker cache: CI always asked for it, and a clean build can still be started on the platform
-            return builder.createVersionAndBuild(
-                buildConfig.versionNumber,
-                actorVersion,
-                true,
-                buildConfig.actorInfo,
-                buildConfig.updatesVersion,
-            );
-        },
-        { waitUntil, sourceCommit },
-    );
+    // Nothing names the commit of a default version's build, so that one is compared with the checked-out commit. It only
+    // warns, since a push that came later may have moved the branch
+    const headCommit =
+        !isFixedSourceBranch && buildConfigs.some(({ trustsHiddenSource }) => trustsHiddenSource)
+            ? await resolveCommitSha('HEAD')
+            : undefined;
+    const onBuilt = (buildData: BuildData, build: ApifyClientTypes.Build) => {
+        const { trustsHiddenSource } = buildConfigsByActorFullName.get(buildData.actorFullName)!;
+        const expectedCommit = sourceCommit ?? (trustsHiddenSource ? headCommit : undefined);
+        if (!expectedCommit) return;
+        const wrongCommit = describeWrongCommit(buildData, build, expectedCommit, branch);
+        if (!wrongCommit) return;
+        if (sourceCommit && wrongCommit.isKnown) throw new Error(wrongCommit.message);
+        logger.warn(wrongCommit.message);
+    };
+
+    const startBuild = async (actorConfig: ActorConfig, builder: ApifyBuilder) => {
+        const buildConfig = buildConfigsByActorFullName.get(actorConfig.actorFullName)!;
+        // No buildTag: the version keeps the one it has, so its build gets the tag the version already gives it
+        const actorVersion: ApifyClientTypes.ActorVersion = {
+            versionNumber: buildConfig.versionNumber,
+            gitRepoUrl: buildConfig.gitRepoUrl,
+            sourceType: ActorSourceType.GitRepo,
+        };
+        // Always with the Docker cache: CI always asked for it, and a clean build can still be started on the platform
+        return builder.createVersionAndBuild(
+            buildConfig.versionNumber,
+            actorVersion,
+            true,
+            buildConfig.actorInfo,
+            buildConfig.updatesVersion,
+        );
+    };
+
+    return runAndSummarizeBuilds(actorConfigs, 'BUILDS', startBuild, { waitUntil, sourceCommit, onBuilt });
 };
 
 type BuildActorsOptions = Omit<

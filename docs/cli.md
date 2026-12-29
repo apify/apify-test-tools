@@ -228,7 +228,7 @@ its own (the default shell has no `pipefail`).
 | `--version-number`           | required            | Version to build, as `<major>.<minor>` like `0.99`, or `default` for each Actor's default version (the one its default build tag points to)   |
 | `--repo-url`                 | the `origin` remote | Repository to build from, see [Repository check](#repository-check)                                                                           |
 | `--source-branch`            | the checked-out one | Branch to build from, see [Building from a fixed branch](#building-from-a-fixed-branch---source-branch)                                       |
-| `--source-commit`            | not checked         | Commit every build must clone, see [Building from a fixed branch](#building-from-a-fixed-branch---source-branch)                              |
+| `--source-commit`            | not checked         | Commit every build must be built from, see [Building from a fixed branch](#building-from-a-fixed-branch---source-branch)                      |
 | `--require-env-vars-in-sync` | `false`             | Fail unless the built version's env var names match the default version's, see [Env var check](#env-var-check)                                |
 | `--wait-until`               | `finished`          | `finished` or `docker-build`, see [Returning once the Docker builds start](#returning-once-the-docker-builds-start---wait-until-docker-build) |
 | `--dry-run`                  | `false`             | See [Dry runs](#dry-runs---dry-run)                                                                                                           |
@@ -252,8 +252,25 @@ repository. Build it once manually on the platform before the first run.
 
 Before building, `build` points the version's Git URL at the branch it builds, unless the version already points there
 (in any URL form). Changing a version needs a token that can change the Actor. Building a version that already points
-at the right branch needs only the BUILD permission, so a release from `master` can run with a build-only token. When
-the token can't change the version, `build` fails with a message saying how to point it there.
+at the right branch needs only the Build permission (Apify adds Read to it), so a release from `master` can run with a
+build-only token. When the token can't change the version, `build` fails with a message saying how to point it there.
+
+### Tokens with limited permissions
+
+Apify hides the Git URL and the env vars of an Actor's versions from a token with limited permissions, even if it has
+the Read permission. Such a token can't change an Actor either, so `build` works like this with it:
+
+- It skips the [repository check](#repository-check), with a warning.
+- With `--source-branch`, it builds the version as it is. Pass `--source-commit` to make sure that the build has the
+  right code.
+- With `--version-number default`, it builds the default version as it is, and warns if the build was built from another
+  commit than the checked-out one. That happens when the version points elsewhere, or after a later push. With
+  `--wait-until docker-build` it doesn't compare them.
+- Any other build has to point the version at another branch, so it fails. `--repo-url` does too.
+- The [env var check](#env-var-check) only warns that it couldn't compare the names.
+
+A commit doesn't show which folder was built. So after moving an Actor to another folder, update the Git URL of its
+versions yourself, or `build` keeps building the old folder without noticing.
 
 ### Repository check
 
@@ -271,7 +288,8 @@ Tests should run the Actor with the same env vars users run it with. With `--req
 `build-from-local` compare the env vars of the version they build (for example, `0.99`, or `0.98` for
 `build-from-local`) with those of the default version, and fail if a name is missing or extra. Only names are
 compared, since the API doesn't return secret values. A version that doesn't exist yet has no env vars, so if the
-default version has some, first create the test version on the platform with the same env vars.
+default version has some, first create the test version on the platform with the same env vars. With a
+[limited token](#tokens-with-limited-permissions), which can't see the names, the check only warns.
 
 The CLI leaves the check off by default, so a one-off build (for example, of a debug branch) isn't held up by it.
 [`public_pr-build-test.yaml`](workflows.md#public_pr-build-testyaml) turns it on by default; set its
@@ -291,15 +309,15 @@ building, it checks that:
 
 A detached `HEAD` is fine here.
 
-When something else can move the branch, pass `--source-commit <sha>` with the full SHA of the commit you expect it to be
-at. `build` then reads from each build's log which commit it cloned (`Cloned commit ID: <sha>`), and fails if it's
-another one. A build that succeeds without logging the commit only gets a warning.
+With `--source-commit <sha>`, the full SHA of the commit you expect the branch to be at, `build` fails if Apify built
+another commit. That happens when the version doesn't point at the branch, or when something else moved the branch in
+between. If Apify doesn't say which commit it built, there is only a warning.
 
 ### Returning once the Docker builds start (`--wait-until docker-build`)
 
 By default `build` returns once every build it started has succeeded. With `--wait-until docker-build`, it returns as
 soon as each of them has started its Docker build (`Building container image` in the build log). By then the build has
-cloned its source, checked as above with `--source-commit`, and the platform has checked its `actor.json` and schemas.
+cloned its source, checked as above with `--source-commit` (here the commit comes from the build log), and the platform has checked its `actor.json` and schemas.
 So a build that fails on those, usually within seconds, still fails `build`. The builds go on, and `build` prints them
 with `"finished": false`:
 

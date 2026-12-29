@@ -253,7 +253,7 @@ const main = async () => {
     const run = { runId: requireEnv('GITHUB_RUN_ID'), attempt: requireEnv('GITHUB_RUN_ATTEMPT') };
     const headSha = await runGitCommand(['rev-parse', 'HEAD']);
 
-    await publish({
+    const commit = await publish({
         ops: createOperations({
             serverUrl: requireEnv('GITHUB_SERVER_URL'),
             authHeader: `basic ${Buffer.from(`x-access-token:${token}`).toString('base64')}`,
@@ -263,6 +263,8 @@ const main = async () => {
         }),
         message: formatCommitMessage({ repository, prNumber: requireEnv('PR_NUMBER'), headSha, run }),
     });
+    // For `build --source-commit`, which checks that Apify built this commit
+    await fs.appendFile(requireEnv('GITHUB_OUTPUT'), `commit=${commit}\n`);
 };
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {

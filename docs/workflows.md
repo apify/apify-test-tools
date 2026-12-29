@@ -114,7 +114,7 @@ jobs:
 By default, each run points version `0.99` of every Actor it builds at the PR's branch, then builds it. Changing a
 version needs an Apify token that can change the Actor, its settings and env vars included. With
 `build-from-fixed-branch`, `0.99` builds from the fixed `apify-test-tools/pr-testing` branch for good, and each run copies
-the PR's code there instead. The build tokens then only need the BUILD permission.
+the PR's code there instead. The build tokens then only need the Build permission, to which Apify adds Read.
 
 How a run with it works:
 
@@ -127,7 +127,8 @@ How a run with it works:
 2. Once it has found the affected Actors, and before any dependency is installed, the run copies the PR's code to
    `apify-test-tools/pr-testing`. This is the only step that gets the GitHub token. A run with nothing to build skips
    it.
-3. `build --source-branch apify-test-tools/pr-testing` builds `0.99` as it is (see
+3. `build --source-branch apify-test-tools/pr-testing --source-commit <sha>` builds `0.99` as it is, and fails if Apify
+   built another commit than the one the run published (see
    [Building from a fixed branch](cli.md#building-from-a-fixed-branch---source-branch)). The tests then run on those
    builds, without holding the group.
 
@@ -163,12 +164,18 @@ To opt a repository in:
 
 4. Once each Actor's `0.99` builds from `apify-test-tools/pr-testing` (a PR built it, or you set its Git URL in Apify
    Console to `<repo>#apify-test-tools/pr-testing`, with `:<folder>` for an Actor in a subfolder), replace the build
-   tokens in `CONFIG_SECRETS` with tokens that only have the BUILD permission, here and in
-   [`public_push-build-latest.yaml`](#public_push-build-latestyaml). Its build only changes the default version when the
-   version doesn't point at the branch it builds already.
+   tokens in `CONFIG_SECRETS` with tokens that only have the Build permission, here and in
+   [`public_push-build-latest.yaml`](#public_push-build-latestyaml). It then builds each default version as it is, so
+   check that they point at `master` first. If the same token also runs the tests (`testTokenEnvVar`), it needs the Run
+   permission and whatever else the tests use, such as access to the default run storages.
 
-When you add an Actor or move one to another folder, point its `0.99` at `apify-test-tools/pr-testing` the same way.
-Until then, its build fails with a message that says so.
+    Apify hides the env vars from such tokens, so `require-env-vars-in-sync` can only warn. Keep the env vars of `0.99`
+    in sync with the default version yourself.
+
+When you add an Actor, point its `0.99` at `apify-test-tools/pr-testing` the same way. Until then, its build fails with
+a message that says so. When you move an Actor to another folder, update the Git URL of both `0.99` and the default
+version: nothing fails if you forget, since the build tokens can't see the folder (see
+[Tokens with limited permissions](cli.md#tokens-with-limited-permissions)).
 
 To opt out, turn the input off and give the PR workflow a token that can change the Actors again. The next run points
 `0.99` back at the PR's branch.
@@ -179,6 +186,8 @@ Why it works this way:
 - **A job-wide queue instead of a lock of our own.** A lock kept in the branch's last commit handed over faster and let
   runs with nothing to build skip the wait. But it needed much more code, a wait limit, and `actions: read` from every
   caller. Queueing a separate job for only the push and the build would make every run wait for one more runner.
+- **The commit is checked, not the version's Git URL.** Apify hides the URL from tokens with limited permissions, but
+  shows the commit of every build. That also proves more: the build has this PR's code, wherever the version points.
 - **`.github/` is left out of every commit**, not only when a PR changes it. The branch jumps between unrelated PRs,
   so publishing a PR that is only behind `master` would already change workflow files.
 - **The branch only moves forward.** The queue is the only thing that should move it, so if it moved during a publish,

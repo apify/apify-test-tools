@@ -117,6 +117,7 @@ jobs:
             # the GitHub token. Skipped when there is nothing to build.
             # Fork PRs get a read-only token and no secrets, so they can't publish nor build, as before.
             - name: Publish to the pr-testing branch
+              id: publish
               if: inputs.build-from-fixed-branch && github.event.pull_request.head.repo.full_name == github.repository && steps.affected.outputs.needs-build == 'true'
               env:
                   GITHUB_TOKEN: ${{ github.token }}
@@ -142,9 +143,12 @@ jobs:
                   SCRIPTS_PATH: ${{ steps.setup.outputs.scripts-path }}
                   REQUIRE_ENV_VARS_IN_SYNC: ${{ inputs.require-env-vars-in-sync }}
                   BUILD_FROM_FIXED_BRANCH: ${{ inputs.build-from-fixed-branch }}
+                  PUBLISHED_COMMIT: ${{ steps.publish.outputs.commit }}
               run: |
                   source_branch=()
-                  [ "$BUILD_FROM_FIXED_BRANCH" = true ] && source_branch=(--source-branch apify-test-tools/pr-testing)
+                  if [ "$BUILD_FROM_FIXED_BRANCH" = true ]; then
+                      source_branch=(--source-branch apify-test-tools/pr-testing --source-commit "$PUBLISHED_COMMIT")
+                  fi
                   jq '{ actors: (.functionallyChangedActors + .testChangedActors) }' affected.json \
                     | node "$SCRIPTS_PATH/run-with-apify-tokens.mjs" --tokens build \
                         apify-test-tools build --version-number 0.99 "${source_branch[@]}" \

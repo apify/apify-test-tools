@@ -105,6 +105,19 @@ const sourceBranchOptions = {
             'Build from this branch of the remote, as it is there, instead of the checked-out one. The version must ' +
             'already exist',
     },
+    'source-commit': {
+        type: 'string',
+        implies: 'source-branch',
+        describe:
+            'The full SHA of the commit --source-branch is expected to be at. Fail when a build was built from ' +
+            'another one, e.g. because its version points elsewhere or the branch moved in between',
+        coerce: (value: string | undefined) => {
+            if (value !== undefined && !/^[0-9a-f]{40}$/.test(value)) {
+                throw new Error(`--source-commit must be a full commit SHA, got "${value}"`);
+            }
+            return value;
+        },
+    },
 } as const satisfies Record<string, Options>;
 
 /** For the commands that build a version other than the default one, see assertEnvVarsMatchDefaultVersion. */
@@ -256,6 +269,7 @@ await yargs()
                 versionNumber: args.versionNumber,
                 repoUrl: args.repoUrl,
                 sourceBranch: args.sourceBranch,
+                sourceCommit: args.sourceCommit,
                 dryRun: args.dryRun,
                 requireEnvVarsInSync: args.requireEnvVarsInSync,
             });

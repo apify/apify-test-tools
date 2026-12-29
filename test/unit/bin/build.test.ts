@@ -4,6 +4,7 @@ import path from 'node:path';
 
 import type * as ApifyClientTypes from 'apify-client';
 import { ActorSourceType, ApifyApiError, ApifyClient } from 'apify-client';
+import type { MockInstance } from 'vitest';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import {
@@ -41,6 +42,10 @@ const makeActorInfo = (overrides: Partial<ApifyClientTypes.Actor> = {}): ApifyCl
         ...overrides,
     }) as unknown as ApifyClientTypes.Actor;
 
+/** What a token with limited permissions gets for a version. */
+const hideSource = ({ versionNumber, sourceType, buildTag }: ApifyClientTypes.ActorVersion) =>
+    ({ versionNumber, sourceType, buildTag }) as ApifyClientTypes.ActorVersion;
+
 describe('resolveDefaultVersion', () => {
     it('should resolve the version the default build tag points to', () => {
         const { defaultBuildTag, defaultBuildNumber, defaultVersionNumber, defaultVersion } = resolveDefaultVersion(
@@ -69,11 +74,11 @@ describe('assertRepoUrlMatchesDefaultVersion', () => {
         ).not.toThrow();
     });
 
-    it('should say which permission is missing when Apify leaves out the Git URL', () => {
-        const { gitRepoUrl: _gitRepoUrl, ...unreadable } = defaultVersion as ApifyClientTypes.ActorVersionGitRepo;
-        expect(() =>
-            assertRepoUrlMatchesDefaultVersion(ACTOR, unreadable as ApifyClientTypes.ActorVersion, REPO_URL),
-        ).toThrow(/Git URL of version 0\.1.*lacks the Read permission/);
+    it('should pass with a warning when Apify hides the Git URL from the token', () => {
+        const warn = vi.spyOn(logger, 'warn').mockImplementation(() => undefined);
+        assertRepoUrlMatchesDefaultVersion(ACTOR, hideSource(defaultVersion!), 'git@github.com:fork/repo');
+        expect(warn).toHaveBeenCalledWith(expect.stringContaining('the repository could not be checked'));
+        warn.mockRestore();
     });
 
     it('should throw when the remote points to a different repository', () => {
@@ -253,6 +258,14 @@ describe('assertEnvVarsMatchDefaultVersion', () => {
 
     it('should pass when the names match in any order, whatever the values', () => {
         expect(() => check(makeActorInfoWithEnvVars(['A', 'B'], ['B', 'A']))).not.toThrow();
+    });
+
+    it('should warn that it could not check when Apify hides the env vars from the token', () => {
+        const warn = vi.spyOn(logger, 'warn').mockImplementation(() => undefined);
+        const actorInfo = makeActorInfoWithEnvVars(['A'], ['B']);
+        check({ ...actorInfo, versions: actorInfo.versions.map(hideSource) });
+        expect(warn).toHaveBeenCalledWith(expect.stringContaining('could NOT be checked'));
+        warn.mockRestore();
     });
 
     it('should pass for the default version itself', () => {
@@ -488,11 +501,6 @@ describe('dry run', () => {
             );
         });
 
-        it('says which permission is missing when Apify leaves out the Git URL of the test version', async () => {
-            withTestVersion({ gitRepoUrl: undefined } as Partial<ApifyClientTypes.ActorVersion>);
-            await expect(runFixedBuilds()).rejects.toThrow(/Git URL of version 0\.99.*lacks the Read permission/);
-        });
-
         it('fails when the test version carries the default build tag', async () => {
             withTestVersion({ buildTag: 'latest' });
             await expect(runFixedBuilds()).rejects.toThrow('has the default build tag "latest"');
@@ -546,6 +554,112 @@ describe('dry run', () => {
             ['version-0.98-2020-01-01-0123456789abcdef.zip'],
             ['version-0.98.zip'],
         ]);
+    });
+});
+
+describe('runBuilds with a source that Apify hides from the token', () => {
+    const TOKEN_ENV_VAR = 'APIFY_TOKEN_BUILD';
+    const COMMIT = 'a'.repeat(40);
+    const OTHER_COMMIT = 'b'.repeat(40);
+    const actorConfig = {
+        actorFullName: ACTOR,
+        buildTokenEnvVar: TOKEN_ENV_VAR,
+        folder: { isRoot: () => true },
+    } as ActorConfig;
+    const updateVersion = vi.fn();
+    const startBuild = vi.fn(async () => ({ id: 'build-id', actId: 'actor-id', buildNumber: '0.99.3' }));
+    let gitCommitId: string | undefined;
+    let warn: MockInstance<typeof logger.warn>;
+
+    beforeEach(() => {
+        gitCommitId = COMMIT;
+        vi.stubEnv(TOKEN_ENV_VAR, 'token');
+        warn = vi.spyOn(logger, 'warn').mockImplementation(() => undefined);
+        vi.spyOn(Git, 'resolveCommitSha').mockResolvedValue(COMMIT);
+        const refused = Object.assign(Object.create(ApifyApiError.prototype) as ApifyApiError, {
+            statusCode: 403,
+            message: 'Insufficient permissions for the Actor',
+        });
+        updateVersion.mockRejectedValue(refused);
+        const versions = [
+            { versionNumber: '0.1', sourceType: ActorSourceType.GitRepo, buildTag: 'latest' },
+            { versionNumber: '0.99', sourceType: ActorSourceType.GitRepo, buildTag: 'pr-testing' },
+        ] as ApifyClientTypes.ActorVersion[];
+        vi.mocked(ApifyClient).mockImplementation(function () {
+            return {
+                actor: () => ({
+                    get: async () => makeActorInfo({ versions }),
+                    version: () => ({ update: updateVersion }),
+                    build: startBuild,
+                }),
+                build: () => ({
+                    waitForFinish: async () => ({ status: 'SUCCEEDED', buildNumber: '0.99.3', gitCommitId }),
+                }),
+            };
+        } as never);
+    });
+
+    afterEach(() => {
+        vi.unstubAllEnvs();
+        vi.restoreAllMocks();
+        vi.clearAllMocks();
+    });
+
+    const run = async (options: Partial<Parameters<typeof runBuilds>[0]> = {}) =>
+        runBuilds({
+            actorConfigs: [actorConfig],
+            repoUrl: REPO_URL,
+            shouldVerifyRepoUrl: true,
+            branch: 'apify-test-tools/pr-testing',
+            isFixedSourceBranch: true,
+            sourceCommit: COMMIT,
+            dryRun: false,
+            versionNumber: '0.99',
+            ...options,
+        });
+    const runDefault = async (options: Partial<Parameters<typeof runBuilds>[0]> = {}) =>
+        run({
+            versionNumber: 'default',
+            branch: 'master',
+            isFixedSourceBranch: false,
+            sourceCommit: undefined,
+            ...options,
+        });
+
+    it('builds the version as it is, and passes when it cloned the source commit', async () => {
+        await expect(run()).resolves.toMatchObject([{ buildId: 'build-id' }]);
+        expect(updateVersion).not.toHaveBeenCalled();
+    });
+
+    it('fails when the build cloned another commit, e.g. since the version points at another branch', async () => {
+        gitCommitId = OTHER_COMMIT;
+        await expect(run()).rejects.toThrow(`was built from commit ${OTHER_COMMIT}, not from ${COMMIT}`);
+    });
+
+    it('warns when Apify does not say which commit was built', async () => {
+        gitCommitId = undefined;
+        await expect(run()).resolves.toHaveLength(1);
+        expect(warn).toHaveBeenCalledWith(expect.stringContaining("didn't return the commit of build 0.99.3"));
+    });
+
+    it('builds the default version as it is, comparing the commit with the checked-out one', async () => {
+        await expect(runDefault()).resolves.toHaveLength(1);
+        expect(updateVersion).not.toHaveBeenCalled();
+        expect(warn).not.toHaveBeenCalledWith(expect.stringContaining('was built from commit'));
+    });
+
+    it('only warns when the default version built another commit, which a later push can cause', async () => {
+        gitCommitId = OTHER_COMMIT;
+        await expect(runDefault()).resolves.toHaveLength(1);
+        expect(warn).toHaveBeenCalledWith(expect.stringContaining(`was built from commit ${OTHER_COMMIT}`));
+    });
+
+    it.each([
+        ['a test version has to move to the checked-out branch', { versionNumber: '0.99' }],
+        ['the Actor is moved to another repository with --repo-url', { shouldVerifyRepoUrl: false }],
+    ])('does not build when %s, which the token cannot do', async (_case, options) => {
+        await expect(runDefault(options)).rejects.toThrow("the token isn't allowed to change the Actor");
+        expect(startBuild).not.toHaveBeenCalled();
     });
 });
 

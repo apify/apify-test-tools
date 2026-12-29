@@ -611,6 +611,8 @@ type GitBuildPlan = {
     gitRepoUrl: string;
     // Whether the build first points the version at gitRepoUrl, which needs a token that can change the Actor
     updatesVersion: boolean;
+    // Set when the version is built as it is and Apify hides its source, so gitRepoUrl is only where it should point
+    isSourceHidden?: true;
 };
 
 type RunBuildsOptions = {
@@ -723,10 +725,12 @@ export const runBuilds = async ({
             versionNumber: buildConfig.versionNumber,
             gitRepoUrl: buildConfig.gitRepoUrl,
             updatesVersion: buildConfig.updatesVersion,
+            ...(buildConfig.trustsHiddenSource ? { isSourceHidden: true as const } : {}),
         }));
         for (const build of builds) {
             const update = build.updatesVersion ? ', pointing the version there first' : '';
-            logger.info(`  ${build.actorFullName} (${build.versionNumber}) from ${build.gitRepoUrl}${update}`);
+            const hidden = build.isSourceHidden ? ' if it points there, which this token cannot see' : '';
+            logger.info(`  ${build.actorFullName} (${build.versionNumber}) from ${build.gitRepoUrl}${update}${hidden}`);
         }
         return { dryRun: true, builds };
     }
@@ -746,7 +750,10 @@ export const runBuilds = async ({
         const expectedCommit = sourceCommit ?? (trustsHiddenSource ? headCommit : undefined);
         if (!expectedCommit) return;
         const wrongCommit = describeWrongCommit(buildData, build, expectedCommit, branch);
-        if (!wrongCommit) return;
+        if (!wrongCommit) {
+            logger.info(`[${buildData.actorFullName}]: ${buildData.buildNumber} was built from ${expectedCommit}`);
+            return;
+        }
         if (sourceCommit && wrongCommit.isKnown) throw new Error(wrongCommit.message);
         logger.warn(wrongCommit.message);
     };

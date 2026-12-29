@@ -5,14 +5,7 @@ import type * as ApifyClientTypes from 'apify-client';
 import { ActorSourceType, ApifyApiError, ApifyClient } from 'apify-client';
 
 import { waitForDockerBuildToStart } from './build-progress.js';
-import {
-    assertBranchHoldsHead,
-    getCurrentBranch,
-    isSameGitSource,
-    normalizeRepoUrl,
-    resolveCommitSha,
-    resolveRepoUrl,
-} from './git.js';
+import { getCurrentBranch, isSameGitSource, normalizeRepoUrl, resolveRepoUrl } from './git.js';
 import { logger } from './logger.js';
 import type { BuildTarget } from './stdin-input.js';
 import type { ActorConfig, BuildData, DryRunPlan, ExistingBuild } from './types.js';
@@ -496,7 +489,7 @@ type WaitOptions = {
     waitUntil?: WaitUntil;
     // The commit each build must clone, checked in either mode, see waitForDockerBuildToStart. Unset, the cloned
     // commit isn't checked.
-    expectedCommit?: { sha: string; description: string };
+    sourceCommit?: string;
 };
 
 /**
@@ -516,17 +509,16 @@ export const waitAndSummarizeBuilds = async (
     startedBuilds: BuildData[],
     buildersMap: Map<string, ApifyBuilder>,
     label: string,
-    { waitUntil = 'finished', expectedCommit }: WaitOptions = {},
+    { waitUntil = 'finished', sourceCommit }: WaitOptions = {},
 ): Promise<BuildData[]> => {
     logger.info('=========================================');
     logger.info(`${waitUntil === 'docker-build' ? 'STARTED DOCKER BUILD OF' : 'FINISHED'} ${label}:`);
     await settleAll(
         startedBuilds.map(async (buildData) => {
             const builder = buildersMap.get(buildData.actorFullName)!;
-            if (waitUntil === 'docker-build' || expectedCommit) {
+            if (waitUntil === 'docker-build' || sourceCommit) {
                 await waitForDockerBuildToStart(builder.buildClient(buildData.buildId), buildData, {
-                    expectedCommit: expectedCommit?.sha,
-                    sourceDescription: expectedCommit?.description,
+                    sourceCommit,
                 });
             }
             if (waitUntil === 'finished') await builder.waitForBuildToFinish(buildData.buildId);
@@ -611,7 +603,7 @@ export const runBuilds = async ({
     dryRun,
     requireEnvVarsInSync = false,
     waitUntil,
-    expectedCommit,
+    sourceCommit,
 }: RunBuildsOptions): Promise<BuildData[] | DryRunPlan<GitBuildPlan>> => {
     // Fetched once per Actor and reused for the checks, the version numbers and the build itself
     const buildConfigs: BuildPrActorOptions[] = await Promise.all(
@@ -721,17 +713,17 @@ export const runBuilds = async ({
                 buildConfig.updatesVersion,
             );
         },
-        { waitUntil, expectedCommit },
+        { waitUntil, sourceCommit },
     );
 };
 
 type BuildActorsOptions = Omit<
     RunBuildsOptions,
-    'repoUrl' | 'shouldVerifyRepoUrl' | 'branch' | 'isFixedSourceBranch' | 'expectedCommit'
+    'repoUrl' | 'shouldVerifyRepoUrl' | 'branch' | 'isFixedSourceBranch'
 > & {
     // Defaults to the `origin` remote, see resolveRepoUrl
     repoUrl?: string;
-    // Build from this branch instead of the checked-out one, see assertBranchHoldsHead and assertFixedSourceVersion
+    // Build from this branch instead of the checked-out one, see assertFixedSourceVersion
     sourceBranch?: string;
 };
 
@@ -746,20 +738,12 @@ export const buildActors = async ({ actorConfigs, repoUrl, sourceBranch, ...opti
         // Still the dry-run shape in a dry run, so it can't pass for a real (empty) result
         return options.dryRun ? { dryRun: true as const, builds: [] } : [];
     }
-    if (sourceBranch !== undefined) await assertBranchHoldsHead(sourceBranch);
     return runBuilds({
         ...options,
         ...(await resolveRepoUrl(repoUrl)),
         actorConfigs,
         branch: sourceBranch ?? (await getCurrentBranch()),
         isFixedSourceBranch: sourceBranch !== undefined,
-        // A fixed branch is shared, so each build must have cloned the commit checked above, see waitForDockerBuildToStart
-        ...(sourceBranch !== undefined && {
-            expectedCommit: {
-                sha: await resolveCommitSha(`refs/remotes/origin/${sourceBranch}`),
-                description: `origin/${sourceBranch}`,
-            },
-        }),
     });
 };
 

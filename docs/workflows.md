@@ -126,9 +126,9 @@ How a run with it works:
 2. Once it has found the affected Actors, and before any dependency is installed, the run copies the PR's code to
    `apify-test-tools/pr-testing`. This is the only step that gets the GitHub token. A run with nothing to build skips
    it.
-3. `build --source-branch apify-test-tools/pr-testing --wait-until docker-build` builds `0.99` as it is (see
-   [Building from a fixed branch](cli.md#building-from-a-fixed-branch---source-branch)). It returns as soon as every
-   build has cloned `apify-test-tools/pr-testing` (checked against the commit the run published), passed the
+3. `build --source-branch apify-test-tools/pr-testing --source-commit <sha> --wait-until docker-build` builds `0.99` as
+   it is (see [Building from a fixed branch](cli.md#building-from-a-fixed-branch---source-branch)). It returns as soon
+   as every build has cloned `apify-test-tools/pr-testing` (checked against the commit the run published), passed the
    `actor.json` and schema checks, and started its Docker build. That ends `platformBuild`, so the next run can start.
 4. The builds go on while `platformTest` installs the dependencies. Its Test step waits for them with the test tokens,
    then runs the tests.

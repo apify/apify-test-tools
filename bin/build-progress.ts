@@ -49,7 +49,7 @@ export const fetchBuildLogTail = async (buildClient: BuildClient, actorFullName:
 /**
  * Waits until the build starts its Docker build: it has cloned its source, which may then change again, and the
  * platform has checked its actor.json and schemas, so an invalid schema fails here already. Fails when the build fails
- * first, or as soon as it cloned another commit than `expectedCommit`, e.g. because something else changed the branch
+ * first, or as soon as it cloned another commit than `sourceCommit`, e.g. because something else changed the branch
  * in between. A build that gets there, or succeeds, without logging the lines (should the log format change) passes
  * with a warning, as a build did before this check existed.
  */
@@ -57,11 +57,10 @@ export const waitForDockerBuildToStart = async (
     buildClient: BuildClient,
     { actorFullName, buildId, buildNumber }: BuildRef,
     {
-        expectedCommit,
-        sourceDescription,
+        sourceCommit,
         pollIntervalMs = DEFAULT_POLL_INTERVAL_MS,
         sleep = defaultSleep,
-    }: WaitOptions & { expectedCommit?: string; sourceDescription?: string } = {},
+    }: WaitOptions & { sourceCommit?: string } = {},
 ): Promise<void> => {
     for (;;) {
         // The status first: a finished build has its whole log, so a log read after it can't still miss a line
@@ -72,20 +71,20 @@ export const waitForDockerBuildToStart = async (
 
         if (
             clonedCommit &&
-            expectedCommit &&
-            !expectedCommit.startsWith(clonedCommit) &&
-            !clonedCommit.startsWith(expectedCommit)
+            sourceCommit &&
+            !sourceCommit.startsWith(clonedCommit) &&
+            !clonedCommit.startsWith(sourceCommit)
         ) {
             throw new Error(
                 `[BUILD][${actorFullName}]: Build ${buildNumber} (${buildId}) built commit ${clonedCommit}, but ` +
-                    `${sourceDescription ?? 'the source'} is at ${expectedCommit}. Something else changed it while ` +
-                    `this run was building, so the build doesn't have the checked-out code. Run the workflow again.`,
+                    `it should have built ${sourceCommit}. Something else changed the branch before the build ` +
+                    `cloned it, so the build doesn't have the code to test. Run the workflow again.`,
             );
         }
 
         const dockerBuildStarted = log.includes(DOCKER_BUILD_STARTED_LINE);
         if (dockerBuildStarted || build.status === 'SUCCEEDED') {
-            if (!clonedCommit && expectedCommit) {
+            if (!clonedCommit && sourceCommit) {
                 logger.warn(
                     `[${actorFullName}]: Build ${buildNumber} (${buildId}) didn't log which commit it cloned, so it ` +
                         'could not be checked.',

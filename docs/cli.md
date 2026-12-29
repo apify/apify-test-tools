@@ -228,6 +228,7 @@ its own (the default shell has no `pipefail`).
 | `--version-number`           | required            | Version to build, as `<major>.<minor>` like `0.99`, or `default` for each Actor's default version (the one its default build tag points to)   |
 | `--repo-url`                 | the `origin` remote | Repository to build from, see [Repository check](#repository-check)                                                                           |
 | `--source-branch`            | the checked-out one | Branch to build from, see [Building from a fixed branch](#building-from-a-fixed-branch---source-branch)                                       |
+| `--source-commit`            | not checked         | Commit every build must clone, see [Building from a fixed branch](#building-from-a-fixed-branch---source-branch)                              |
 | `--require-env-vars-in-sync` | `false`             | Fail unless the built version's env var names match the default version's, see [Env var check](#env-var-check)                                |
 | `--wait-until`               | `finished`          | `finished` or `docker-build`, see [Returning once the Docker builds start](#returning-once-the-docker-builds-start---wait-until-docker-build) |
 | `--dry-run`                  | `false`             | See [Dry runs](#dry-runs---dry-run)                                                                                                           |
@@ -280,27 +281,25 @@ The CLI leaves the check off by default, so a one-off build (for example, of a d
 
 `--source-branch <branch>` builds from that branch of the remote instead of the checked-out one. That's how
 [`public_pr-build-test.yaml`](workflows.md#building-from-the-fixed-branch-opt-in) builds `0.99` from
-`apify-test-tools/pr-testing`. Before building, it checks that:
+`apify-test-tools/pr-testing`. It builds whatever the branch holds, so make sure that's the code you want to test. Before
+building, it checks that:
 
-- `origin/<branch>` holds the checked-out code: its files are `HEAD`'s, or `HEAD`'s without `.github/`, as the PR
-  workflow publishes them. Otherwise the build wouldn't contain the code the tests then check. Fetch or push the branch
-  first.
 - The version exists. Creating it would leave out its env vars and build tag, which `build` doesn't set.
 - A version given by number doesn't have the default build tag (usually `latest`), even if it's the default version.
   Otherwise every build of it would go to users. Only `--version-number default` builds a version with that tag.
   Without `--source-branch`, `build` only warns about it.
 
-With these, a detached `HEAD` is fine.
+A detached `HEAD` is fine here.
 
-Each build must also clone the commit `origin/<branch>` was at when `build` started. `build` reads it from the build's
-log (`Cloned commit ID: <sha>`). Another commit means something else changed the branch in between, and `build` fails.
-A build that succeeds without logging the commit only gets a warning.
+When something else can move the branch, pass `--source-commit <sha>` with the full SHA of the commit you expect it to be
+at. `build` then reads from each build's log which commit it cloned (`Cloned commit ID: <sha>`), and fails if it's
+another one. A build that succeeds without logging the commit only gets a warning.
 
 ### Returning once the Docker builds start (`--wait-until docker-build`)
 
 By default `build` returns once every build it started has succeeded. With `--wait-until docker-build`, it returns as
 soon as each of them has started its Docker build (`Building container image` in the build log). By then the build has
-cloned its source, checked as above with `--source-branch`, and the platform has checked its `actor.json` and schemas.
+cloned its source, checked as above with `--source-commit`, and the platform has checked its `actor.json` and schemas.
 So a build that fails on those, usually within seconds, still fails `build`. The builds go on, and `build` prints them
 with `"finished": false`:
 

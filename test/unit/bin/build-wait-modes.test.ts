@@ -40,11 +40,10 @@ describe('waitAndSummarizeBuilds', () => {
     it('also checks the cloned commit when it knows which one it must be', async () => {
         const { builder, builders } = fakeBuilder();
         await waitAndSummarizeBuilds([BUILD], builders, 'BUILDS', {
-            expectedCommit: { sha: 'abc123', description: 'origin/pr-testing' },
+            sourceCommit: 'abc123',
         });
         expect(BuildProgress.waitForDockerBuildToStart).toHaveBeenCalledWith({ id: 'client' }, BUILD, {
-            expectedCommit: 'abc123',
-            sourceDescription: 'origin/pr-testing',
+            sourceCommit: 'abc123',
         });
         expect(builder.waitForBuildToFinish).toHaveBeenCalled();
     });
@@ -54,7 +53,7 @@ describe('waitAndSummarizeBuilds', () => {
         await expect(
             waitAndSummarizeBuilds([BUILD], builders, 'BUILDS', {
                 waitUntil: 'docker-build',
-                expectedCommit: { sha: 'abc123', description: 'origin/pr-testing' },
+                sourceCommit: 'abc123',
             }),
         ).resolves.toStrictEqual([{ ...BUILD, finished: false }]);
         expect(BuildProgress.waitForDockerBuildToStart).toHaveBeenCalled();

@@ -136,9 +136,11 @@ describe('createOperations on a real repository', () => {
         gitIn(root, ['init', '-q', '--bare', remoteDir]);
         gitIn(root, ['init', '-q', '-b', 'main', workDir]);
         fs.mkdirSync(path.join(workDir, '.github/workflows'), { recursive: true });
-        fs.mkdirSync(path.join(workDir, 'src'));
+        fs.mkdirSync(path.join(workDir, 'src/.github'), { recursive: true });
         fs.writeFileSync(path.join(workDir, '.github/workflows/ci.yaml'), 'on: push\n');
         fs.writeFileSync(path.join(workDir, 'src/main.ts'), 'export {};\n');
+        // Only the top-level .github is left out
+        fs.writeFileSync(path.join(workDir, 'src/.github/keep'), 'kept\n');
         fs.writeFileSync(path.join(workDir, 'README with spaces.md'), '# Readme\n');
         git('add', '.');
         git('commit', '-q', '-m', 'init');
@@ -182,10 +184,11 @@ describe('createOperations on a real repository', () => {
         expect(Object.keys(commitRequest.body).sort()).toStrictEqual(['message', 'parents', 'tree']);
 
         await expect(ops.push(first, undefined)).resolves.toBe('pushed');
-        expect(git('rev-parse', 'refs/remotes/origin/apify-test-tools/pr-testing')).toBe(first);
         await expect(ops.fetchTip()).resolves.toBe(first);
         expect(git('ls-tree', '--name-only', first)).toBe('README with spaces.md\nsrc');
         expect(git('rev-parse', `${first}:src`)).toBe(git('rev-parse', 'HEAD:src'));
+        // The index and working tree are untouched
+        expect(git('status', '--porcelain')).toBe('');
         expect(git('log', '-1', '--format=%B', first)).toContain('Run: 200/1');
 
         // Creating the branch again must not overwrite the first commit

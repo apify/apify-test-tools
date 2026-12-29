@@ -22,11 +22,19 @@
 //
 // Needs the job's token with `contents: write`, to make the commit and move the branch.
 
+import fs from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
 import process from 'node:process';
 import { pathToFileURL } from 'node:url';
 
-import { getTreeWithoutGithubDir, PR_TESTING_BRANCH } from '../bin/git.js';
 import { GitCommandError, runGitCommand } from '../bin/utils.js';
+
+/**
+ * The branch each PR's code is copied to when `build-from-fixed-branch` is on. The workflow names it too, for
+ * `build --source-branch`.
+ */
+const PR_TESTING_BRANCH = 'apify-test-tools/pr-testing';
 
 type RunAttempt = { runId: string; attempt: string };
 
@@ -49,7 +57,7 @@ export interface PublishOperations {
     fetchTip(): Promise<string | undefined>;
     /** Makes the commit to publish, on GitHub: the PR code on top of parent, or a root commit without one. */
     createCommit(parent: string | undefined, message: string): Promise<string>;
-    /** Moves pr-testing to commit if its tip is still expectedTip (undefined: still missing), then fetches it. */
+    /** Moves pr-testing to commit if its tip is still expectedTip (undefined: still missing). */
     push(commit: string, expectedTip: string | undefined): Promise<'pushed' | 'tip-moved'>;
     log(message: string): void;
 }
@@ -72,6 +80,25 @@ const PERMISSION_HINT =
     'build-from-fixed-branch needs `contents: write` in the `permissions` of the job that calls the workflow';
 
 type TreeEntry = { mode: string; type: string; sha: string; path: string };
+
+/**
+ * The tree of a commit without its top-level .github. Written to the object store through a throwaway index, so
+ * neither the working tree nor the real index change.
+ */
+const getTreeWithoutGithubDir = async (ref: string): Promise<string> => {
+    const tempDir = await fs.mkdtemp(path.join(os.tmpdir(), 'apify-test-tools-index-'));
+    const env = { GIT_INDEX_FILE: path.join(tempDir, 'index') };
+    try {
+        await runGitCommand(['read-tree', ref], { env, operation: `read the tree of ${ref}` });
+        await runGitCommand(['rm', '-r', '-q', '--cached', '--ignore-unmatch', '--', '.github'], {
+            env,
+            operation: `leave .github out of the tree of ${ref}`,
+        });
+        return await runGitCommand(['write-tree'], { env, operation: `write the tree of ${ref}` });
+    } finally {
+        await fs.rm(tempDir, { recursive: true, force: true });
+    }
+};
 
 /** The entries at the top of a tree, as GitHub's create-a-tree endpoint takes them. */
 const readTopLevelEntries = async (tree: string): Promise<TreeEntry[]> => {
@@ -169,7 +196,7 @@ export const createOperations = ({
                 `make the ${PR_TESTING_BRANCH} tree`,
             );
             if (!created.ok) throw new Error(`Can't make the ${PR_TESTING_BRANCH} tree: ${created.message}`);
-            // `build --source-branch` checks that the branch holds exactly this tree
+            // The builds must get exactly the code that is then tested
             if (created.sha !== tree) {
                 throw new Error(`GitHub made the ${PR_TESTING_BRANCH} tree ${created.sha}, expected ${tree}`);
             }
@@ -208,12 +235,6 @@ export const createOperations = ({
                 }
                 throw new Error(`Can't move ${PR_TESTING_BRANCH} to ${commit}: ${result.message}`);
             }
-            // `build --source-branch` compares the checked-out code with this ref
-            await runGitCommand(['fetch', '--no-tags', '--depth=1', remote, commit], {
-                env: authEnv,
-                operation: `fetch ${commit} from ${PR_TESTING_BRANCH}`,
-            });
-            await runGitCommand(['update-ref', remoteRef, commit]);
             return 'pushed';
         },
         log: (message) => console.error(message),
@@ -232,7 +253,7 @@ const main = async () => {
     const run = { runId: requireEnv('GITHUB_RUN_ID'), attempt: requireEnv('GITHUB_RUN_ATTEMPT') };
     const headSha = await runGitCommand(['rev-parse', 'HEAD']);
 
-    await publish({
+    const commit = await publish({
         ops: createOperations({
             serverUrl: requireEnv('GITHUB_SERVER_URL'),
             authHeader: `basic ${Buffer.from(`x-access-token:${token}`).toString('base64')}`,
@@ -242,6 +263,8 @@ const main = async () => {
         }),
         message: formatCommitMessage({ repository, prNumber: requireEnv('PR_NUMBER'), headSha, run }),
     });
+    // For `build --source-commit`, which checks that Apify cloned this commit
+    await fs.appendFile(requireEnv('GITHUB_OUTPUT'), `commit=${commit}\n`);
 };
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {

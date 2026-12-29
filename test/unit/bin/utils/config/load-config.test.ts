@@ -9,6 +9,7 @@ import {
     loadActorConfig,
     readBaseConfigFile,
     readConfigFile,
+    readTestTokenEnvVars,
 } from '../../../../../bin/utils/config/load-config.js';
 import type { ResolvedActorConfig } from '../../../../../bin/utils/config/structures/base.js';
 import { ExistingDir, ExistingFile, RelativeDir, RelativeFile } from '../../../../../bin/utils/path/repo-relative.js';
@@ -289,7 +290,8 @@ describe('readConfigFile', () => {
             'actors/shopify/.actor/actor.json': actorJson({}),
         });
 
-        const actors = await readConfigFile(emptyActorSelection);
+        const { actorConfigs: actors, platformTestsGlob } = await readConfigFile(emptyActorSelection);
+        expect(platformTestsGlob).toBe('test/platform/**');
         expect(
             actors.map(({ actorFullName, folder, buildTokenEnvVar, dockerContextDir, contextPaths }) => ({
                 actorFullName,
@@ -333,8 +335,6 @@ describe('readConfigFile', () => {
         await expect(readConfigFile(emptyActorSelection)).rejects.toThrow('must be a JSON object with a "mode"');
     });
 
-    // The wording of a schema failure belongs to the strategy; this only checks that the failure
-    // reaches the caller rather than being swallowed on the way out of readConfigFile.
     it('surfaces a schema failure from the parser', async () => {
         await writeFiles({ [CONFIG_FILE_NAME]: JSON.stringify({ mode: 'grouped', notGroups: {} }) });
         await expect(readConfigFile(emptyActorSelection)).rejects.toThrow(/at groups/);
@@ -342,6 +342,19 @@ describe('readConfigFile', () => {
 });
 
 describe('readBaseConfigFile', () => {
+    it('validates repository settings when only Actor tokens are needed', async () => {
+        await writeFiles({
+            [CONFIG_FILE_NAME]: JSON.stringify(
+                groupedConfig([{ folder: 'missing-actor-dir', actorFullName: 'myteam/shopify' }], {
+                    platformTestsGlob: '',
+                }),
+            ),
+        });
+
+        await expect(readTestTokenEnvVars()).rejects.toThrow(/at platformTestsGlob/);
+        await expect(readConfigFile(emptyActorSelection)).rejects.toThrow(/at platformTestsGlob/);
+    });
+
     it('returns non-file settings without checking Actor paths or reading actor.json', async () => {
         await writeFiles({
             [CONFIG_FILE_NAME]: validConfig([

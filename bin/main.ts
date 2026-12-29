@@ -176,7 +176,7 @@ await yargs()
         '',
         (y) => y.options(actorSelectionOptions),
         async ({ actors, ignore }) => {
-            const actorConfigs = await readConfigFile({ actors, ignore });
+            const { actorConfigs } = await readConfigFile({ actors, ignore });
             writeJson(actorConfigs);
         },
     )
@@ -230,7 +230,8 @@ await yargs()
             const names = input.actors.map(({ actorFullName }) => actorFullName);
             // An empty --actors selects every Actor, but an empty list here means there is nothing to build. The configs
             // are picked by name, so an Actor listed twice (e.g. in two lists of get-affected-actors) is built once
-            const actorConfigs = names.length > 0 ? await readConfigFile({ actors: names, ignore: [] }) : [];
+            const { actorConfigs } =
+                names.length > 0 ? await readConfigFile({ actors: names, ignore: [] }) : { actorConfigs: [] };
             const builds = await buildOrReuseActors({
                 targets: input.actors,
                 actorConfigs,
@@ -247,7 +248,7 @@ await yargs()
         '',
         (y) => y.options(actorSelectionOptions).options(envVarsSyncOptions).options(dryRunOptions),
         async ({ actors, ignore, dryRun, requireEnvVarsInSync }) => {
-            const actorConfigs = await readConfigFile({ actors, ignore });
+            const { actorConfigs } = await readConfigFile({ actors, ignore });
             const builds = await runBuildsFromLocal({ actorConfigs, dryRun, requireEnvVarsInSync });
             writeJson(builds);
         },
@@ -257,7 +258,7 @@ await yargs()
         '',
         (y) => y.options(actorSelectionOptions).options(dryRunOptions),
         async ({ actors, ignore, dryRun }) => {
-            const actorConfigs = await readConfigFile({ actors, ignore });
+            const { actorConfigs } = await readConfigFile({ actors, ignore });
             await deleteOldBuilds(actorConfigs, { dryRun });
         },
     )

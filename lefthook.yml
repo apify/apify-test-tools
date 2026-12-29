@@ -1,7 +1,7 @@
 pre-commit:
     parallel: true
     jobs:
-        # Tests exercise the bundles; stage them only after the tests pass.
+        # Stage the generated files after the tests pass.
         - group:
               piped: true
               jobs:
@@ -9,8 +9,8 @@ pre-commit:
                     run: npm run -s bundle
                   - name: test
                     run: npm test
-                  - name: stage-bundles
-                    run: git add .github/cli/apify-test-tools.mjs '.github/scripts/*.mjs'
+                  - name: stage-generated-files
+                    run: git add .github/cli/apify-test-tools.mjs '.github/scripts/*.mjs' schema.json
         - name: format
           run: npm run format:check
         - name: types

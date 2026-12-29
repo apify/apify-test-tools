@@ -46,13 +46,13 @@ const commits = [commit('1'.repeat(40)), commit('2'.repeat(40))];
 const changedFiles = ['src/main.ts', changelog.path];
 
 const selection = { actors: [], ignore: [] };
+const platformTestsGlob = 'integration/**';
 
 describe('getAffectedActors', () => {
     let changedActorsSpy: MockInstance;
 
     beforeEach(() => {
-        vi.spyOn(LoadConfig, 'readConfigFile').mockResolvedValue([actorA, actorB]);
-        vi.spyOn(LoadConfig, 'readRepoSettings').mockResolvedValue({ platformTestsGlob: 'test/platform/**' });
+        vi.spyOn(LoadConfig, 'readConfigFile').mockResolvedValue({ actorConfigs: [actorA, actorB], platformTestsGlob });
         changedActorsSpy = vi
             .spyOn(DiffChanges, 'getChangedActors')
             .mockResolvedValue({ functional: [actorA], cosmetic: [actorB], test: [] });
@@ -104,7 +104,7 @@ describe('getAffectedActors', () => {
                 filepathsChanged: changedFiles,
                 actorConfigs: [actorA, actorB],
                 range: { fromRef: mergeBaseSha, toRef: headSha },
-                platformTestsGlob: 'test/platform/**',
+                platformTestsGlob,
             });
             expect(findCommitSpy).not.toHaveBeenCalled();
         });
@@ -143,7 +143,7 @@ describe('getAffectedActors', () => {
                     filepathsChanged: sinceFiles,
                     actorConfigs: [actorA, actorB],
                     range: { fromRef: sinceSha, toRef: headSha },
-                    platformTestsGlob: 'test/platform/**',
+                    platformTestsGlob,
                 });
             });
 
@@ -266,16 +266,17 @@ describe('getAffectedActors', () => {
         });
 
         it("passes only the selected actors' resolved changelogs to extraction", async () => {
-            vi.mocked(LoadConfig.readConfigFile).mockResolvedValue([actorB]);
+            vi.mocked(LoadConfig.readConfigFile).mockResolvedValue({ actorConfigs: [actorB], platformTestsGlob });
             await getAffectedActors({ since: 'HEAD~2', actors: ['owner/b'], ignore: [] });
             expect(LoadConfig.readConfigFile).toHaveBeenCalledWith({ actors: ['owner/b'], ignore: [] });
             expect(Git.getChangelogAdditions).toHaveBeenCalledWith(sinceSha, headSha, changedFiles, [changelog]);
         });
 
         it('does not invent a root changelog when the selected actors have none', async () => {
-            vi.mocked(LoadConfig.readConfigFile).mockResolvedValue([
-                { ...actorA, actorJson: { ...actorA.actorJson, changelog: undefined } },
-            ]);
+            vi.mocked(LoadConfig.readConfigFile).mockResolvedValue({
+                actorConfigs: [{ ...actorA, actorJson: { ...actorA.actorJson, changelog: undefined } }],
+                platformTestsGlob,
+            });
             await getAffectedActors({ since: 'HEAD~2', ...selection });
             expect(Git.getChangelogAdditions).toHaveBeenCalledWith(sinceSha, headSha, changedFiles, []);
         });

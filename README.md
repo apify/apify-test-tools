@@ -161,6 +161,7 @@ its Actors:
 
 ```json
 {
+    "$schema": "./node_modules/@apify/test-tools/schema.json",
     "mode": "grouped",
     "groups": {
         "myteam": {
@@ -179,6 +180,8 @@ its Actors:
     }
 }
 ```
+
+The optional `$schema` field enables editor validation and autocompletion when `@apify/test-tools` is installed in the repo.
 
 The orchestrator sets `overrideActorContext` because its tests live outside its own folder: without it, a change to
 only `test/platform/orchestrator` wouldn't test it. The other two already have the whole repo, tests included, as

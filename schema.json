@@ -1,0 +1,103 @@
+{
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "type": "object",
+    "properties": {
+        "$schema": {
+            "description": "JSON Schema location for editor validation and autocompletion.",
+            "type": "string"
+        },
+        "mode": {
+            "type": "string",
+            "enum": ["grouped"],
+            "description": "Configuration mode. Set this to \"grouped\"."
+        },
+        "groups": {
+            "type": "object",
+            "propertyNames": {
+                "type": "string"
+            },
+            "additionalProperties": {
+                "type": "object",
+                "properties": {
+                    "actors": {
+                        "minItems": 1,
+                        "type": "array",
+                        "items": {
+                            "type": "object",
+                            "properties": {
+                                "folder": {
+                                    "type": "string",
+                                    "description": "Repository-relative path to the Actor folder containing .actor/actor.json."
+                                },
+                                "actorFullName": {
+                                    "type": "string",
+                                    "pattern": "^[a-zA-Z0-9_.-]{3,30}\\/([a-zA-Z0-9]|[a-zA-Z0-9][a-zA-Z0-9-]*[a-zA-Z0-9])$",
+                                    "description": "Full Actor name in owner/name format, such as apify/web-scraper."
+                                },
+                                "buildTokenEnvVar": {
+                                    "description": "Name of the environment variable holding the Apify API token used to build Actors.",
+                                    "type": "string",
+                                    "minLength": 1
+                                },
+                                "tokenEnvVar": {
+                                    "errorMessage": "tokenEnvVar is renamed to buildTokenEnvVar",
+                                    "doNotSuggest": true,
+                                    "not": {}
+                                },
+                                "testTokenEnvVar": {
+                                    "description": "Name of the environment variable holding the Apify API token used to run Actors in platform tests.",
+                                    "type": "string",
+                                    "minLength": 1
+                                },
+                                "overrideActorContext": {
+                                    "description": "Repository-relative paths to watch for Actor changes. Replaces dockerContextDir for change detection. The Actor folder is always included.",
+                                    "type": "array",
+                                    "items": {
+                                        "type": "string"
+                                    }
+                                }
+                            },
+                            "required": ["folder", "actorFullName"],
+                            "additionalProperties": false
+                        },
+                        "description": "Actors in this group. Each Actor can override the group settings."
+                    },
+                    "buildTokenEnvVar": {
+                        "type": "string",
+                        "minLength": 1,
+                        "description": "Name of the environment variable holding the Apify API token used to build Actors."
+                    },
+                    "tokenEnvVar": {
+                        "errorMessage": "tokenEnvVar is renamed to buildTokenEnvVar",
+                        "doNotSuggest": true,
+                        "not": {}
+                    },
+                    "testTokenEnvVar": {
+                        "type": "string",
+                        "minLength": 1,
+                        "description": "Name of the environment variable holding the Apify API token used to run Actors in platform tests."
+                    },
+                    "overrideActorContext": {
+                        "description": "Repository-relative paths to watch for Actor changes. Replaces dockerContextDir for change detection. The Actor folder is always included.",
+                        "type": "array",
+                        "items": {
+                            "type": "string"
+                        }
+                    }
+                },
+                "required": ["actors", "buildTokenEnvVar", "testTokenEnvVar"],
+                "additionalProperties": false
+            },
+            "minProperties": 1,
+            "description": "Actor groups and their shared settings, keyed by group label."
+        },
+        "platformTestsGlob": {
+            "default": "test/platform/**",
+            "description": "Repository-relative glob for platform tests and their helpers. Matching changes count as test changes.",
+            "type": "string",
+            "minLength": 1
+        }
+    },
+    "required": ["mode", "groups"],
+    "additionalProperties": false
+}

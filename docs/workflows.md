@@ -54,6 +54,7 @@ required check on it can't pass by being skipped.
    An Actor with only test changes is tested on its default build if the branch didn't change its code, or on the build
    an earlier run of the PR made, while that build exists. Otherwise it is built too. Cosmetic-only changes (README,
    CHANGELOG, schema formatting) need no tests, so they're not built.
+   This job, `platformBuild`, is stopped after 30 minutes, so a hung build can't hold up the PRs queued behind it.
 3. Installs the dependencies, in `platformTest` only, so no install script runs in the job that builds. See
    [Secrets](#secrets).
 4. Runs [`test`](cli.md#running-tests-test) on the files that match `test-files-glob`, against the new and reused

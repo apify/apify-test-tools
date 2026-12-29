@@ -279,17 +279,15 @@ The CLI leaves the check off by default, so a one-off build (for example, of a d
 
 `--source-branch <branch>` builds from that branch of the remote instead of the checked-out one. That's how
 [`public_pr-build-test.yaml`](workflows.md#building-from-the-fixed-branch-opt-in) builds `0.99` from
-`apify-test-tools/pr-testing`. Before building, it checks that:
+`apify-test-tools/pr-testing`. It builds whatever the branch holds, so make sure that's the code you want to test. Before
+building, it checks that:
 
-- `origin/<branch>` holds the checked-out code: its files are `HEAD`'s, or `HEAD`'s without `.github/`, as the PR
-  workflow publishes them. Otherwise the build wouldn't contain the code the tests then check. Fetch or push the branch
-  first.
 - The version exists. Creating it would leave out its env vars and build tag, which `build` doesn't set.
 - A version given by number doesn't have the default build tag (usually `latest`), even if it's the default version.
   Otherwise every build of it would go to users. Only `--version-number default` builds a version with that tag.
   Without `--source-branch`, `build` only warns about it.
 
-With these, a detached `HEAD` is fine.
+A detached `HEAD` is fine here.
 
 ## Build from local source (`build-from-local`)
 

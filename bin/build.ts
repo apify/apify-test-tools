@@ -4,7 +4,7 @@ import { setTimeout } from 'node:timers/promises';
 import type * as ApifyClientTypes from 'apify-client';
 import { ActorSourceType, ApifyApiError, ApifyClient } from 'apify-client';
 
-import { assertBranchHoldsHead, getCurrentBranch, isSameGitSource, normalizeRepoUrl, resolveRepoUrl } from './git.js';
+import { getCurrentBranch, isSameGitSource, normalizeRepoUrl, resolveRepoUrl } from './git.js';
 import { logger } from './logger.js';
 import type { BuildTarget } from './stdin-input.js';
 import type { ActorConfig, BuildData, DryRunPlan, ExistingBuild } from './types.js';
@@ -688,7 +688,7 @@ type BuildActorsOptions = Omit<
 > & {
     // Defaults to the `origin` remote, see resolveRepoUrl
     repoUrl?: string;
-    // Build from this branch instead of the checked-out one, see assertBranchHoldsHead and assertFixedSourceVersion
+    // Build from this branch instead of the checked-out one, see assertFixedSourceVersion
     sourceBranch?: string;
 };
 
@@ -703,7 +703,6 @@ export const buildActors = async ({ actorConfigs, repoUrl, sourceBranch, ...opti
         // Still the dry-run shape in a dry run, so it can't pass for a real (empty) result
         return options.dryRun ? { dryRun: true as const, builds: [] } : [];
     }
-    if (sourceBranch !== undefined) await assertBranchHoldsHead(sourceBranch);
     return runBuilds({
         ...options,
         ...(await resolveRepoUrl(repoUrl)),

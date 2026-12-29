@@ -95,16 +95,15 @@ const buildOptions = {
 } as const satisfies Record<string, Options>;
 
 /**
- * Build from a fixed branch rather than the checked-out one, e.g. apify-test-tools/pr-testing, where the PR workflow copies each PR's
- * code. The version must already exist, and once it builds from the branch, the build needs no permission to change
- * the Actor. The branch must hold the checked-out code.
+ * Build from a fixed branch rather than the checked-out one, as the PR workflow does. The version must already exist,
+ * and once it builds from the branch, the build needs no permission to change the Actor.
  */
 const sourceBranchOptions = {
     'source-branch': {
         type: 'string',
         describe:
-            'Build from this branch of the remote instead of the checked-out one. origin/<branch> must hold the ' +
-            'checked-out code, and the version must already exist',
+            'Build from this branch of the remote, as it is there, instead of the checked-out one. The version must ' +
+            'already exist',
     },
 } as const satisfies Record<string, Options>;
 

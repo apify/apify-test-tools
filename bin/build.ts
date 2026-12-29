@@ -62,6 +62,21 @@ export const resolveDefaultVersion = (actorFullName: string, actorInfo: ApifyCli
 };
 
 /**
+ * Apify leaves the Git URL out of a version, rather than refusing the request, when the token can't view the Actor's
+ * source.
+ */
+const assertGitUrlReadable = (
+    actorFullName: string,
+    { versionNumber, sourceType, ...source }: ApifyClientTypes.ActorVersion,
+) => {
+    if (sourceType !== ActorSourceType.GitRepo || ('gitRepoUrl' in source && source.gitRepoUrl)) return;
+    throw new Error(
+        `[${actorFullName}] Apify didn't return the Git URL of version ${versionNumber}, so it can't be checked. The ` +
+            'token most likely lacks the Read permission on the Actor, which it needs next to Build.',
+    );
+};
+
+/**
  * Guards against building an Actor from a different repository than it is published from, e.g. when the
  * local `origin` remote is a fork or a mirror. Every build overwrites the version's Git URL, so building
  * from the wrong remote would silently repoint the Actor. The default version is the source of truth
@@ -84,6 +99,7 @@ export const assertRepoUrlMatchesDefaultVersion = (
                 `not "${ActorSourceType.GitRepo}". ${ACTOR_SETUP_REQUIREMENT}`,
         );
     }
+    assertGitUrlReadable(actorFullName, defaultVersion);
     if (normalizeRepoUrl(defaultVersion.gitRepoUrl) !== normalizeRepoUrl(repoUrl)) {
         throw new Error(
             `[${actorFullName}] Repository mismatch: the git remote "origin" is ${repoUrl} but default version ` +
@@ -150,6 +166,8 @@ const assertFixedSourceVersion = (
                 `default version's env vars and a build tag other than the default one.`,
         );
     }
+    // Without the URL, a version that already builds from the branch would look like one to update
+    assertGitUrlReadable(actorFullName, version);
     if (!isDefaultRequested && version.buildTag === defaultBuildTag) {
         throw new Error(
             `[${actorFullName}] Version ${versionNumber} has the default build tag "${defaultBuildTag}", so its ` +

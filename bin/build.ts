@@ -4,6 +4,7 @@ import { setTimeout } from 'node:timers/promises';
 import type * as ApifyClientTypes from 'apify-client';
 import { ActorSourceType, ApifyApiError, ApifyClient } from 'apify-client';
 
+import { waitForDockerBuildToStart } from './build-progress.js';
 import { getCurrentBranch, isSameGitSource, normalizeRepoUrl, resolveCommitSha, resolveRepoUrl } from './git.js';
 import { logger } from './logger.js';
 import type { BuildTarget } from './stdin-input.js';
@@ -389,6 +390,8 @@ export class ApifyBuilder {
         return undefined;
     };
 
+    buildClient = (buildId: string) => this.apifyClient.build(buildId);
+
     waitForBuildToFinish = async (buildId: string): Promise<ApifyClientTypes.Build> => {
         const build = await this.apifyClient.build(buildId).waitForFinish();
         const versionNumber = build.buildNumber;
@@ -508,6 +511,21 @@ export class ApifyBuilder {
     }
 }
 
+/** How far `build` waits for the builds it starts, see the `--wait-until` flag. */
+export const WAIT_UNTIL_CHOICES = ['finished', 'docker-build'] as const;
+type WaitUntil = (typeof WAIT_UNTIL_CHOICES)[number];
+
+type WaitOptions = {
+    // 'docker-build' returns once each build has started its Docker build, past cloning the source and the
+    // platform's actor.json and schema checks, with the builds marked `finished: false`. `test` waits for those
+    // before running the tests.
+    waitUntil?: WaitUntil;
+    // With 'docker-build', the commit each build must clone, see waitForDockerBuildToStart
+    sourceCommit?: string;
+    // With 'finished', checks a build that succeeded, and fails the command by throwing
+    onBuilt?: (buildData: BuildData, build: ApifyClientTypes.Build) => void;
+};
+
 /**
  * Like Promise.all, but fails only once every promise has settled, and logs every failure rather than just the first.
  * A build that is still waiting to clone its source must not outlive this command: once the command ends, the PR
@@ -521,22 +539,21 @@ const settleAll = async <T>(promises: Promise<T>[]): Promise<T[]> => {
     throw reasons[0];
 };
 
-type WaitOptions = {
-    // Checks a build that succeeded, and fails the command by throwing
-    onBuilt?: (buildData: BuildData, build: ApifyClientTypes.Build) => void;
-};
-
 export const waitAndSummarizeBuilds = async (
     startedBuilds: BuildData[],
     buildersMap: Map<string, ApifyBuilder>,
     label: string,
-    { onBuilt }: WaitOptions = {},
+    { waitUntil = 'finished', sourceCommit, onBuilt }: WaitOptions = {},
 ): Promise<BuildData[]> => {
     logger.info('=========================================');
-    logger.info(`FINISHED ${label}:`);
+    logger.info(`${waitUntil === 'docker-build' ? 'STARTED DOCKER BUILD OF' : 'FINISHED'} ${label}:`);
     await settleAll(
         startedBuilds.map(async (buildData) => {
             const builder = buildersMap.get(buildData.actorFullName)!;
+            if (waitUntil === 'docker-build') {
+                await waitForDockerBuildToStart(builder.buildClient(buildData.buildId), buildData, { sourceCommit });
+                return;
+            }
             const build = await builder.waitForBuildToFinish(buildData.buildId);
             onBuilt?.(buildData, build);
         }),
@@ -549,6 +566,10 @@ export const waitAndSummarizeBuilds = async (
     }
     logger.info('=========================================');
 
+    if (waitUntil === 'docker-build') {
+        logger.info('The builds go on: `test` waits for them to finish');
+        return startedBuilds.map((buildData) => ({ ...buildData, finished: false as const }));
+    }
     return startedBuilds;
 };
 
@@ -636,6 +657,7 @@ type RunBuildsOptions = {
     dryRun: boolean;
     // See assertEnvVarsMatchDefaultVersion
     requireEnvVarsInSync?: boolean;
+    waitUntil?: WaitUntil;
 };
 
 export const runBuilds = async ({
@@ -648,6 +670,7 @@ export const runBuilds = async ({
     versionNumber,
     dryRun,
     requireEnvVarsInSync = false,
+    waitUntil,
 }: RunBuildsOptions): Promise<BuildData[] | DryRunPlan<GitBuildPlan>> => {
     // Fetched once per Actor and reused for the checks, the version numbers and the build itself
     const buildConfigs: BuildPrActorOptions[] = await Promise.all(
@@ -782,7 +805,7 @@ export const runBuilds = async ({
         );
     };
 
-    return runAndSummarizeBuilds(actorConfigs, 'BUILDS', startBuild, { onBuilt });
+    return runAndSummarizeBuilds(actorConfigs, 'BUILDS', startBuild, { waitUntil, sourceCommit, onBuilt });
 };
 
 type BuildActorsOptions = Omit<

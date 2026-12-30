@@ -41,6 +41,12 @@ describe('build and notify CLI', () => {
         expect(result.stderr).toContain('Missing required argument: version-number');
     });
 
+    it('takes --wait-until docker-build', () => {
+        const result = runBuild('{"actors":[]}', ['--version-number', '0.99', '--wait-until', 'docker-build']);
+        expect(result.status, result.stderr).toBe(0);
+        expect(JSON.parse(result.stdout)).toStrictEqual([]);
+    });
+
     // Empty is what the PR workflow would pass if nothing had been published
     it.each(['', 'abc1234'])('rejects %j as --source-commit', (sourceCommit) => {
         const result = runBuild('{"actors":[]}', [
@@ -63,6 +69,12 @@ describe('build and notify CLI', () => {
 
         const withBranch = runBuild('{"actors":[]}', [...args, '--source-branch', 'some-branch']);
         expect(withBranch.status, withBranch.stderr).toBe(0);
+    });
+
+    it('rejects an unknown --wait-until', () => {
+        const result = runBuild('{"actors":[]}', ['--version-number', '0.99', '--wait-until', 'started']);
+        expect(result.status).toBe(1);
+        expect(result.stderr).toContain('Invalid values');
     });
 
     it('notify takes one channel per call', () => {

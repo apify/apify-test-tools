@@ -127,10 +127,12 @@ How a run with it works:
 2. Once it has found the affected Actors, and before any dependency is installed, the run copies the PR's code to
    `apify-test-tools/pr-testing`. This is the only step that gets the GitHub token. A run with nothing to build skips
    it.
-3. `build --source-branch apify-test-tools/pr-testing --source-commit <sha>` builds `0.99` as it is, and fails if Apify
-   built another commit than the one the run published (see
-   [Building from a fixed branch](cli.md#building-from-a-fixed-branch---source-branch)). The tests then run on those
-   builds, without holding the group.
+3. `build --source-branch apify-test-tools/pr-testing --source-commit <sha> --wait-until docker-build` builds `0.99` as
+   it is (see [Building from a fixed branch](cli.md#building-from-a-fixed-branch---source-branch)). It returns as soon
+   as every build has cloned `apify-test-tools/pr-testing` (checked against the commit the run published), passed the
+   `actor.json` and schema checks, and started its Docker build. That ends `platformBuild`, so the next run can start.
+4. The builds go on while `platformTest` installs the dependencies. Its Test step waits for them with the test tokens,
+   then runs the tests.
 
 `apify-test-tools/pr-testing` holds the PR's files without `.github/`. GitHub doesn't let the workflow token push
 changes to workflow files, and Actor builds don't read that folder. Fork PRs can't publish, as they can't build today.
@@ -186,6 +188,9 @@ Why it works this way:
 - **A job-wide queue instead of a lock of our own.** A lock kept in the branch's last commit handed over faster and let
   runs with nothing to build skip the wait. But it needed much more code, a wait limit, and `actions: read` from every
   caller. Queueing a separate job for only the push and the build would make every run wait for one more runner.
+- **The builds' own logs say when the queue can move on.** A build needs the branch only until it has cloned it.
+  Waiting for the Docker build, which starts right after, also lets `actor.json` and schema errors fail the build job.
+  The log names the cloned commit, so a build of any other code fails the run.
 - **The commit is checked, not the version's Git URL.** Apify hides the URL from tokens with limited permissions, but
   shows the commit of every build. That also proves more: the build has this PR's code, wherever the version points.
 - **`.github/` is left out of every commit**, not only when a PR changes it. The branch jumps between unrelated PRs,

@@ -54,7 +54,6 @@ required check on it can't pass by being skipped.
    An Actor with only test changes is tested on its default build if the branch didn't change its code, or on the build
    an earlier run of the PR made, while that build exists. Otherwise it is built too. Cosmetic-only changes (README,
    CHANGELOG, schema formatting) need no tests, so they're not built.
-   This job, `platformBuild`, is stopped after 30 minutes, so a hung build can't hold up the PRs queued behind it.
 3. Installs the dependencies, in `platformTest` only, so no install script runs in the job that builds. See
    [Secrets](#secrets).
 4. Runs [`test`](cli.md#running-tests-test) on the files that match `test-files-glob`, against the new and reused
@@ -124,6 +123,7 @@ How a run with it works:
    order they started waiting, and shows them as waiting. The group is free as soon as the job ends, however it ends.
    Runs with nothing to build are queued too, so they wait while another run builds.
    When a build fails, the job still waits for the run's other builds, which may not have cloned the branch yet.
+   A build that hangs holds up the runs behind it until you cancel its run, or GitHub stops the job after 6 hours.
 2. Once it has found the affected Actors, and before any dependency is installed, the run copies the PR's code to
    `apify-test-tools/pr-testing`. This is the only step that gets the GitHub token. A run with nothing to build skips
    it.

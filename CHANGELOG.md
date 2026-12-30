@@ -16,6 +16,7 @@ All notable changes to this project will be documented in this file.
 ### 🐛 Bug Fixes
 
 - **lib:** Export the public API&#x27;s types from the package root ([#55](https://github.com/apify/apify-test-tools/pull/55)) ([ba49554](https://github.com/apify/apify-test-tools/commit/ba49554cd7f4a55d701feacde062a4c4e32acced)) by [@metalwarrior665](https://github.com/metalwarrior665)
+- **lib:** Keep the run&#x27;s status message when sharing it ([#70](https://github.com/apify/apify-test-tools/pull/70)) ([cf04366](https://github.com/apify/apify-test-tools/commit/cf0436647c700f7e36a24f4f8a92fde78a0be160)) by [@metalwarrior665](https://github.com/metalwarrior665)
 
 
 <!-- git-cliff-unreleased-end -->

@@ -339,9 +339,16 @@ const createTestRunners = <T>(
  * and default storages to anyone with its ID. A failure only warns: the test shouldn't fail because its link won't
  * open.
  */
-const shareRun = async (apifyClient: ApifyClient, run: ActorRun | ActorRunListItem) => {
+const shareRun = async (apifyClient: ApifyClient, run: ActorRun) => {
+    // The API returns this field, but the client's type lacks it.
+    const { statusMessage, isStatusMessageTerminal } = run as ActorRun & { isStatusMessageTerminal?: boolean | null };
     try {
-        await apifyClient.run(run.id).update({ generalAccess: RUN_GENERAL_ACCESS.ANYONE_WITH_ID_CAN_READ });
+        await apifyClient.run(run.id).update({
+            generalAccess: RUN_GENERAL_ACCESS.ANYONE_WITH_ID_CAN_READ,
+            // The API clears the status message and its terminal flag when an update leaves them out, so send them
+            // back. It rejects the flag without a message.
+            ...(statusMessage && { statusMessage, ...(isStatusMessageTerminal && { isStatusMessageTerminal }) }),
+        });
     } catch (error) {
         console.warn(
             `Could not make run ${run.id} readable by anyone with its link, so it may only open for its owner: ` +

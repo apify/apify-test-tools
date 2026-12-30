@@ -1,7 +1,3 @@
-import fs from 'node:fs/promises';
-import os from 'node:os';
-import path from 'node:path';
-
 import { logger } from './logger.js';
 import type { Commit } from './types.js';
 import { GitCommandError, runGitCommand } from './utils.js';
@@ -90,63 +86,6 @@ export const getCurrentBranch = async (): Promise<string> => {
         );
     }
     return branch;
-};
-
-/**
- * The branch the PR workflow copies each PR's code to when `use-pr-testing-branch` is on. The test version (0.99)
- * builds from it permanently, so CI only starts builds and never changes the version.
- */
-export const PR_TESTING_BRANCH = 'apify-test-tools/pr-testing';
-
-/**
- * The directory left out of what the PR workflow publishes to the pr-testing branch. GitHub refuses changes from the
- * workflow token to workflow files, and pr-testing jumps between unrelated PRs whose workflow files
- * differ, so it never holds any. Actor builds don't read it.
- */
-export const PR_TESTING_EXCLUDED_DIR = '.github';
-
-/**
- * The tree of a commit without the top-level PR_TESTING_EXCLUDED_DIR: what the PR workflow publishes to pr-testing.
- * Written to the object store through a throwaway index, so neither the working tree nor the real index change.
- */
-export const getPrTestingTree = async (ref: string): Promise<string> => {
-    const tempDir = await fs.mkdtemp(path.join(os.tmpdir(), 'apify-test-tools-index-'));
-    const env = { GIT_INDEX_FILE: path.join(tempDir, 'index') };
-    try {
-        await runGitCommand(['read-tree', ref], { env, operation: `read the tree of ${ref}` });
-        await runGitCommand(['rm', '-r', '-q', '--cached', '--ignore-unmatch', '--', PR_TESTING_EXCLUDED_DIR], {
-            env,
-            operation: `leave ${PR_TESTING_EXCLUDED_DIR} out of the tree of ${ref}`,
-        });
-        return await runGitCommand(['write-tree'], { env, operation: `write the tree of ${ref}` });
-    } finally {
-        await fs.rm(tempDir, { recursive: true, force: true });
-    }
-};
-
-/** The SHA of a commit's tree. */
-export const getTreeSha = async (ref: string): Promise<string> =>
-    runGitCommand(['rev-parse', '--verify', `${ref}^{tree}`], { operation: `read the tree of ${ref}` });
-
-/**
- * Fails unless the remote-tracking branch `origin/<branch>` holds the checked-out code: its tree is HEAD's, or
- * HEAD's without PR_TESTING_EXCLUDED_DIR, as the PR workflow publishes it. Building from a fixed branch is only
- * right while that branch has the code that is then tested.
- */
-export const assertBranchHoldsHead = async (branch: string): Promise<void> => {
-    const remoteRef = `refs/remotes/origin/${branch}`;
-    const branchTree = await getTreeSha(remoteRef).catch(() => {
-        throw new Error(
-            `Can't build from branch ${branch}: origin/${branch} isn't in the local repository. ` +
-                `Push the checked-out commit to ${branch}, or fetch it, first.`,
-        );
-    });
-    const headTree = await getTreeSha('HEAD');
-    if (branchTree === headTree || branchTree === (await getPrTestingTree('HEAD'))) return;
-    throw new Error(
-        `Can't build from branch ${branch}: origin/${branch} doesn't hold the checked-out commit's code, ` +
-            `so the build wouldn't contain what is tested. Push the checked-out commit to ${branch}, or fetch it, first.`,
-    );
 };
 
 /** Resolves a ref (branch, remote branch, SHA, HEAD, ...) to the full SHA of the commit it points to. */

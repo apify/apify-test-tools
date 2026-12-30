@@ -8,7 +8,7 @@ import { createInterface } from 'node:readline';
 import { ApifyClient } from 'apify-client';
 
 import { BUILD_STATUS_DIR_ENV_VAR } from '../lib/wait-for-build.js';
-import { withTestTokens } from './actor-ids.js';
+import { type TargetWithToken, withTestTokens } from './actor-ids.js';
 import { BuildDidNotSucceedError, waitForBuildToSucceed } from './build-progress.js';
 import {
     assertSupportedLib,
@@ -64,8 +64,6 @@ const resolveVitestFilters = async (testFilesGlob: string, cwd: string): Promise
     const root = await fs.realpath(cwd);
     return paths.map((filePath) => path.join(root, filePath));
 };
-
-type TargetWithToken = ReturnType<typeof withTestTokens>[number];
 
 const isUnfinished = ({ finished, buildId }: TargetWithToken) => finished === false && buildId !== undefined;
 

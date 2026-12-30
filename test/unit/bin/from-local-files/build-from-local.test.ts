@@ -299,7 +299,14 @@ describe('build-from-local helpers', () => {
                 getActorInfo: async () => ({
                     defaultRunOptions: { build: 'latest' },
                     taggedBuilds: { latest: { buildNumber: '0.1.5' } },
-                    versions: [{ versionNumber: '0.1', sourceType: 'GIT_REPO', envVars: [{ name: 'API_KEY' }] }],
+                    versions: [
+                        {
+                            versionNumber: '0.1',
+                            sourceType: 'GIT_REPO',
+                            gitRepoUrl: 'git@github.com:owner/repo',
+                            envVars: [{ name: 'API_KEY' }],
+                        },
+                    ],
                 }),
             } as unknown as ApifyBuilder);
             // Only the name matters, the check runs before the sources are read

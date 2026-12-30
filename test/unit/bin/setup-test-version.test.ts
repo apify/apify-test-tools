@@ -163,6 +163,14 @@ describe('setupTestVersions', () => {
         ).rejects.toThrow('Repository mismatch');
     });
 
+    it('stops, also in a dry run, when Apify hides the versions from the token', async () => {
+        const { versionNumber, sourceType, buildTag } = defaultVersion;
+        actorInfo = makeActorInfo();
+        actorInfo.versions = [{ versionNumber, sourceType, buildTag } as ApifyClientTypes.ActorVersion];
+        await expect(setup(true)).rejects.toThrow('needs a token that can change the Actor');
+        expect(createVersion).not.toHaveBeenCalled();
+    });
+
     it('explains that it needs a token that can change the Actor', async () => {
         actorInfo = makeActorInfo();
         createVersion.mockRejectedValueOnce(

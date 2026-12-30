@@ -7,7 +7,7 @@ import { createInterface } from 'node:readline';
 
 import { ApifyClient } from 'apify-client';
 
-import { withTestTokens } from './actor-ids.js';
+import { type TargetWithToken, withTestTokens } from './actor-ids.js';
 import { waitForBuildToSucceed } from './build-progress.js';
 import { assertSupportedLib, findPackageDir, readPackageJson } from './lib-compat.js';
 import { logger } from './logger.js';
@@ -63,7 +63,7 @@ const resolveVitestFilters = async (testFilesGlob: string, cwd: string): Promise
  * with, the only one this step has. Throws when one doesn't succeed.
  */
 export const waitForUnfinishedBuilds = async (
-    targets: ReturnType<typeof withTestTokens>,
+    targets: TargetWithToken[],
     env: NodeJS.ProcessEnv = process.env,
 ): Promise<void> => {
     const unfinished = targets.filter(({ finished, buildId }) => finished === false && buildId);

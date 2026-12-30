@@ -9,10 +9,11 @@ import { hideBin } from 'yargs/helpers';
 import { getAffectedActors } from './affected-actors.js';
 import { buildOrReuseActors, DEFAULT_VERSION_KEYWORD, deleteOldBuilds, WAIT_UNTIL_CHOICES } from './build.js';
 import { runBuildsFromLocal } from './from-local-files/build-from-local.js';
-import { PR_TESTING_BRANCH, resolveRepoUrl } from './git.js';
+import { resolveRepoUrl } from './git.js';
 import { logger, logLevels } from './logger.js';
 import { notify, notifyOnChoices } from './notify.js';
 import { writeJson } from './output.js';
+import { PR_TESTING_BRANCH } from './pr-testing-branch.js';
 import { runTests } from './run-tests.js';
 import { setupTestVersions, TEST_VERSION_NUMBER } from './setup-test-version.js';
 import { parseBuildInput, parseNotifyInput, parseTestTargets, readStdin } from './stdin-input.js';
@@ -105,16 +106,28 @@ const buildOptions = {
 } as const satisfies Record<string, Options>;
 
 /**
- * Build from a fixed branch rather than the checked-out one, e.g. apify-test-tools/pr-testing, where the PR workflow
- * copies each PR's code. The version must already build from it (see setup-test-version), so the build needs no
- * permission to change the Actor, and the branch must hold the checked-out code.
+ * Build from a fixed branch rather than the checked-out one, as the PR workflow does. The version must already exist,
+ * and once it builds from the branch, the build needs no permission to change the Actor.
  */
 const sourceBranchOptions = {
     'source-branch': {
         type: 'string',
         describe:
-            'Build from this branch of the remote instead of the checked-out one. origin/<branch> must hold the ' +
-            'checked-out code, and the version must already exist (see setup-test-version)',
+            'Build from this branch of the remote, as it is there, instead of the checked-out one. The version must ' +
+            'already exist (see setup-test-version)',
+    },
+    'source-commit': {
+        type: 'string',
+        implies: 'source-branch',
+        describe:
+            'The full SHA of the commit --source-branch is expected to be at. Fail when a build was built from ' +
+            'another one, e.g. because its version points elsewhere or the branch moved in between',
+        coerce: (value: string | undefined) => {
+            if (value !== undefined && !/^[0-9a-f]{40}$/.test(value)) {
+                throw new Error(`--source-commit must be a full commit SHA, got "${value}"`);
+            }
+            return value;
+        },
     },
 } as const satisfies Record<string, Options>;
 
@@ -285,6 +298,7 @@ await yargs()
                 versionNumber: args.versionNumber,
                 repoUrl: args.repoUrl,
                 sourceBranch: args.sourceBranch,
+                sourceCommit: args.sourceCommit,
                 dryRun: args.dryRun,
                 requireEnvVarsInSync: args.requireEnvVarsInSync,
                 waitUntil: args.waitUntil,

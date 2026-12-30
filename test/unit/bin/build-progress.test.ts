@@ -45,26 +45,25 @@ describe('waitForDockerBuildToStart', () => {
             { status: 'RUNNING', log: CLONED_LOG },
             { status: 'RUNNING', log: DOCKER_LOG },
         ]);
-        await waitForDockerBuildToStart(client, BUILD, { expectedCommit: SHA, ...noSleep });
+        await waitForDockerBuildToStart(client, BUILD, { sourceCommit: SHA, ...noSleep });
         expect(client.get).toHaveBeenCalledTimes(4);
     });
 
     it('accepts a short SHA on either side', async () => {
         const client = fakeBuildClient([{ status: 'RUNNING', log: DOCKER_LOG }]);
         await expect(
-            waitForDockerBuildToStart(client, BUILD, { expectedCommit: SHA.slice(0, 12), ...noSleep }),
+            waitForDockerBuildToStart(client, BUILD, { sourceCommit: SHA.slice(0, 12), ...noSleep }),
         ).resolves.toBeUndefined();
     });
 
-    it('fails as soon as the build cloned another commit than the branch was at', async () => {
+    it('fails as soon as the build cloned another commit than the given one', async () => {
         const client = fakeBuildClient([{ status: 'RUNNING', log: CLONED_LOG }]);
         await expect(
             waitForDockerBuildToStart(client, BUILD, {
-                expectedCommit: 'f'.repeat(40),
-                sourceDescription: 'origin/pr-testing',
+                sourceCommit: 'f'.repeat(40),
                 ...noSleep,
             }),
-        ).rejects.toThrow(`built commit ${SHA}, but origin/pr-testing is at ${'f'.repeat(40)}`);
+        ).rejects.toThrow(`built commit ${SHA}, but it should have built ${'f'.repeat(40)}`);
         expect(client.get).toHaveBeenCalledTimes(1);
     });
 
@@ -82,7 +81,7 @@ describe('waitForDockerBuildToStart', () => {
                 log: `${CLONED_LOG}ACTOR: Input schema is not valid (Field schema.properties is required)`,
             },
         ]);
-        await expect(waitForDockerBuildToStart(client, BUILD, { expectedCommit: SHA, ...noSleep })).rejects.toThrow(
+        await expect(waitForDockerBuildToStart(client, BUILD, { sourceCommit: SHA, ...noSleep })).rejects.toThrow(
             'ended with status FAILED before its Docker build started',
         );
         expect(error).toHaveBeenCalledWith(expect.stringContaining('Input schema is not valid'));
@@ -100,7 +99,7 @@ describe('waitForDockerBuildToStart', () => {
             { status: 'RUNNING', log: 'ACTOR: Building container image (cache enabled).' },
         ]);
         await expect(
-            waitForDockerBuildToStart(client, BUILD, { expectedCommit: SHA, ...noSleep }),
+            waitForDockerBuildToStart(client, BUILD, { sourceCommit: SHA, ...noSleep }),
         ).resolves.toBeUndefined();
         expect(warn).toHaveBeenCalledWith(expect.stringContaining('could not be checked'));
     });
@@ -109,7 +108,7 @@ describe('waitForDockerBuildToStart', () => {
         const warn = vi.spyOn(logger, 'warn').mockImplementation(() => undefined);
         const client = fakeBuildClient([{ status: 'SUCCEEDED', log: 'a log in another format' }]);
         await expect(
-            waitForDockerBuildToStart(client, BUILD, { expectedCommit: SHA, ...noSleep }),
+            waitForDockerBuildToStart(client, BUILD, { sourceCommit: SHA, ...noSleep }),
         ).resolves.toBeUndefined();
         expect(warn).toHaveBeenCalledWith(expect.stringContaining('could not be checked'));
         expect(warn).toHaveBeenCalledWith(expect.stringContaining('without logging its Docker build'));

@@ -1,14 +1,18 @@
-import type { ActorCallOptions } from 'apify-client';
+import type { ActorCallOptions, TaskCallOptions } from 'apify-client';
 import type { Assertion, TestOptions } from 'vitest';
+import z from 'zod';
+
+import { testTargetSchema } from './test-target.js';
+
+export const actorBuildsSchema = z.array(
+    testTargetSchema.extend({
+        /** The env var holding the token the Actor's tests run with */
+        testTokenEnvVar: z.string().optional(),
+    }),
+);
 
 /** An Actor the CLI lists in `ACTOR_BUILDS`, with the build to test or, without one, on its default build */
-export type ActorBuild = {
-    actorFullName: string;
-    buildId?: string;
-    buildNumber?: string;
-    /** The env var holding the token the Actor's tests run with */
-    testTokenEnvVar?: string;
-};
+export type ActorBuild = z.infer<typeof actorBuildsSchema>[number];
 
 export type RunOptions<T> = {
     input?: T;
@@ -28,6 +32,14 @@ export type RunOptions<T> = {
      *
      * This is usefull for testing your tests on existing runs
      */
+    runId?: string;
+};
+
+export type RunTaskOptions<T = unknown> = {
+    /** Each supplied top-level key replaces its saved value in full. */
+    input?: T extends object ? Partial<T> : Record<string, unknown>;
+    options?: Omit<TaskCallOptions, 'build'>;
+    /** Reuse an existing run without starting the Task. All other options are ignored. */
     runId?: string;
 };
 

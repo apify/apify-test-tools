@@ -1,7 +1,7 @@
 import type * as ApifyClientTypes from 'apify-client';
 import { ActorSourceType, ApifyApiError } from 'apify-client';
 
-import { ApifyBuilder, assertRepoUrlMatchesDefaultVersion, resolveDefaultVersion } from './build.js';
+import { ApifyBuilder, assertRepoUrlMatchesDefaultVersion, isSourceHidden, resolveDefaultVersion } from './build.js';
 import { isSameGitSource } from './git.js';
 import { logger } from './logger.js';
 import type { ActorConfig } from './types.js';
@@ -52,7 +52,7 @@ const explainPermissionError = (error: unknown, actorFullName: string): unknown 
 };
 
 /**
- * Points each Actor's test version at a fixed branch for good, so the PR workflow (with `use-pr-testing-branch`) only
+ * Points each Actor's test version at a fixed branch for good, so the PR workflow (with `build-from-fixed-branch`) only
  * starts builds and never changes the version, and its token needs no permission beyond building. Run it once per
  * repository, and again when an Actor is added or moves to another folder. Idempotent.
  *
@@ -77,11 +77,20 @@ export const setupTestVersions = async ({
             actorFullName,
             actorInfo,
         );
+        // A dry run would otherwise report wrong changes: every version looks unset and without env vars
+        // TODO: remove once Apify returns both to scoped tokens, see isSourceHidden. The update is refused anyway
+        if (isSourceHidden(defaultVersion)) {
+            throw new Error(
+                `[${actorFullName}] Apify hides the Git URL and env vars of the Actor's versions from this token. ` +
+                    'setup-test-version needs a token that can change the Actor, unlike the build-only tokens CI uses.',
+            );
+        }
         if (shouldVerifyRepoUrl) assertRepoUrlMatchesDefaultVersion(actorFullName, defaultVersion, repoUrl);
         if (versionNumber === defaultVersionNumber) {
             throw new Error(
                 `[${actorFullName}] Version ${versionNumber} is the default version, the one users run. ` +
-                    'Pick another version for testing.',
+                    `Pick another version for testing. If a build of it got the tag "${defaultBuildTag}" by mistake, ` +
+                    'move the tag back to the right version in Apify Console first.',
             );
         }
         if (TEST_BUILD_TAG === defaultBuildTag) {

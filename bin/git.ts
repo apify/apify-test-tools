@@ -132,6 +132,15 @@ export const normalizeRepoUrl = (repoUrl: string): string => {
 };
 
 /**
+ * Whether two Git repo sources build the same code: the same repository, in whatever URL form, and the same
+ * `#branch:folder`.
+ */
+export const isSameGitSource = (first: string | undefined, second: string): boolean =>
+    first !== undefined &&
+    normalizeRepoUrl(first) === normalizeRepoUrl(second) &&
+    (first.split('#')[1] ?? '') === (second.split('#')[1] ?? '');
+
+/**
  * Web link to a commit, e.g. https://github.com/apify-store/google-maps/commit/<sha>. Null for hosts other than
  * GitHub, whose commit pages live under other paths.
  */

@@ -41,6 +41,30 @@ describe('build and notify CLI', () => {
         expect(result.stderr).toContain('Missing required argument: version-number');
     });
 
+    // Empty is what the PR workflow would pass if nothing had been published
+    it.each(['', 'abc1234'])('rejects %j as --source-commit', (sourceCommit) => {
+        const result = runBuild('{"actors":[]}', [
+            '--version-number',
+            '0.99',
+            '--source-branch',
+            'some-branch',
+            '--source-commit',
+            sourceCommit,
+        ]);
+        expect(result.status).toBe(1);
+        expect(result.stderr).toContain('--source-commit must be a full commit SHA');
+    });
+
+    it('takes --source-commit only with --source-branch', () => {
+        const args = ['--version-number', '0.99', '--source-commit', 'a'.repeat(40)];
+        const alone = runBuild('{"actors":[]}', args);
+        expect(alone.status).toBe(1);
+        expect(alone.stderr).toContain('source-commit -> source-branch');
+
+        const withBranch = runBuild('{"actors":[]}', [...args, '--source-branch', 'some-branch']);
+        expect(withBranch.status, withBranch.stderr).toBe(0);
+    });
+
     it('notify takes one channel per call', () => {
         const result = run(['notify', '--slack-channel', '#a', '--slack-channel', '#b'], '{}');
         expect(result.status).toBe(1);

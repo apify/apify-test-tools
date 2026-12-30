@@ -94,6 +94,32 @@ const buildOptions = {
     },
 } as const satisfies Record<string, Options>;
 
+/**
+ * Build from a fixed branch rather than the checked-out one, as the PR workflow does. The version must already exist,
+ * and once it builds from the branch, the build needs no permission to change the Actor.
+ */
+const sourceBranchOptions = {
+    'source-branch': {
+        type: 'string',
+        describe:
+            'Build from this branch of the remote, as it is there, instead of the checked-out one. The version must ' +
+            'already exist',
+    },
+    'source-commit': {
+        type: 'string',
+        implies: 'source-branch',
+        describe:
+            'The full SHA of the commit --source-branch is expected to be at. Fail when a build was built from ' +
+            'another one, e.g. because its version points elsewhere or the branch moved in between',
+        coerce: (value: string | undefined) => {
+            if (value !== undefined && !/^[0-9a-f]{40}$/.test(value)) {
+                throw new Error(`--source-commit must be a full commit SHA, got "${value}"`);
+            }
+            return value;
+        },
+    },
+} as const satisfies Record<string, Options>;
+
 /** For the commands that build a version other than the default one, see assertEnvVarsMatchDefaultVersion. */
 const envVarsSyncOptions = {
     'require-env-vars-in-sync': {
@@ -224,7 +250,13 @@ await yargs()
         'build',
         'Build the Actors listed on stdin, as {"actors": [{"actorFullName": ...}]}, from the checked-out branch. ' +
             'An Actor listed with a "build" (from testChangedActors of get-affected-actors) reuses it while it exists',
-        (y) => y.options(buildOptions).options(repoUrlOptions).options(envVarsSyncOptions).options(dryRunOptions),
+        (y) =>
+            y
+                .options(buildOptions)
+                .options(repoUrlOptions)
+                .options(sourceBranchOptions)
+                .options(envVarsSyncOptions)
+                .options(dryRunOptions),
         async (args) => {
             const input = parseBuildInput(await readStdin());
             const names = input.actors.map(({ actorFullName }) => actorFullName);
@@ -236,6 +268,8 @@ await yargs()
                 actorConfigs,
                 versionNumber: args.versionNumber,
                 repoUrl: args.repoUrl,
+                sourceBranch: args.sourceBranch,
+                sourceCommit: args.sourceCommit,
                 dryRun: args.dryRun,
                 requireEnvVarsInSync: args.requireEnvVarsInSync,
             });

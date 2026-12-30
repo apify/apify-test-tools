@@ -59,6 +59,24 @@ import { type ActorBuild, getAffectedActors } from '@apify/test-tools';
 const actors: ActorBuild[] = getAffectedActors();
 ```
 
+## `findPrBuildNumber(actorFullName)`
+
+Find the build of an Actor that has the PR's code, for tests of one Actor that calls another. The
+[PR workflow](workflows.md#public_pr-build-testyaml) builds only the Actors changed since the last validated commit, so
+`ACTOR_BUILDS` may not list an Actor the PR changed earlier.
+
+The build comes from the Actor's `ACTOR_BUILDS` entry. If the Actor isn't listed there, it comes from `pr-builds.json`
+in the working directory, where the PR workflow keeps the builds its earlier runs tested. The result is `undefined` when
+the Actor should run on its default build: its entry has no `buildNumber`, or neither source lists it. If the file can't
+be read, as in a local or scheduled run, the function also logs a warning. Invalid content in either source throws an
+error.
+
+```ts
+import { findPrBuildNumber } from '@apify/test-tools';
+
+const buildNumber = findPrBuildNumber('john.doe/called-actor');
+```
+
 ## `describe(name, fn, options?)`
 
 Vitest's `describe`, skipped unless `ACTOR_BUILDS` lists at least one Actor. Its tests run concurrently by default. Use

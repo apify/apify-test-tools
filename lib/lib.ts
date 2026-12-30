@@ -1,3 +1,5 @@
+import { readFileSync } from 'node:fs';
+
 import type { Actor, ActorCallOptions, ActorRun, ActorRunListItem } from 'apify-client';
 import { ApifyClient } from 'apify-client';
 import type { SuiteFactory, TestContext, TestFunction } from 'vitest';
@@ -19,6 +21,8 @@ import { actorBuildsSchema } from './types.js';
 import { getActorPrefilledInput, sleep } from './utils.js';
 
 const ACTOR_BUILDS = 'ACTOR_BUILDS';
+/** Where `public_pr-build-test.yaml` keeps the builds earlier runs of the PR tested, relative to the repo root */
+const PR_BUILDS_FILE = 'pr-builds.json';
 
 /** Reads the Actors selected for testing from ACTOR_BUILDS, or returns an empty list when unset. */
 export function getAffectedActors(): ActorBuild[] {
@@ -29,6 +33,33 @@ export function getAffectedActors(): ActorBuild[] {
         return actorBuildsSchema.parse(JSON.parse(actorBuildsEnv));
     } catch (err) {
         throw new Error(`Failed to parse actor builds: ${err}`);
+    }
+}
+
+/**
+ * Finds the build of an Actor that has the PR's code, or returns undefined when its default build should be used.
+ * The PR workflow builds only the Actors changed since the last validated commit, so an Actor the PR changed before
+ * that is not in `ACTOR_BUILDS`, only in the stored builds.
+ *
+ * @param actorFullName - The Actor's full name, `owner/name`, e.g. `"apify/web-scraper"`.
+ */
+export function findPrBuildNumber(actorFullName: string): string | undefined {
+    const isTargetActor = (build: ActorBuild) => build.actorFullName === actorFullName;
+    const affected = getAffectedActors().find(isTargetActor);
+    if (affected) return affected.buildNumber;
+
+    let storedBuilds: string;
+    try {
+        storedBuilds = readFileSync(PR_BUILDS_FILE, 'utf8');
+    } catch (err) {
+        console.warn(`Could not read ${PR_BUILDS_FILE}, using the default build of ${actorFullName}: ${err}`);
+        return undefined;
+    }
+
+    try {
+        return actorBuildsSchema.parse(JSON.parse(storedBuilds)).find(isTargetActor)?.buildNumber;
+    } catch (err) {
+        throw new Error(`Failed to parse ${PR_BUILDS_FILE}: ${err}`);
     }
 }
 

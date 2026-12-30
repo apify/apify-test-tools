@@ -66,6 +66,9 @@ export const resolveDefaultVersion = (actorFullName: string, actorInfo: ApifyCli
 /**
  * Whether Apify hides the version's source from the token. A token with limited permissions gets a Git version without
  * its Git URL and env vars, even with the Read permission on the Actor, and nothing in the response says so.
+ *
+ * TODO: remove this and everything that depends on it once Apify returns both fields to scoped tokens with Read. The
+ * regular checks then work for those tokens too. Keep `--source-commit`: it also catches a branch that moved.
  */
 const isSourceHidden = (version: ApifyClientTypes.ActorVersion | undefined): boolean =>
     version?.sourceType === ActorSourceType.GitRepo &&
@@ -95,6 +98,7 @@ export const assertRepoUrlMatchesDefaultVersion = (
                 `not "${ActorSourceType.GitRepo}". ${ACTOR_SETUP_REQUIREMENT}`,
         );
     }
+    // TODO: always compare the Git URL once Apify returns it to scoped tokens, see isSourceHidden
     if (isSourceHidden(defaultVersion)) {
         logger.warn(
             `[${actorFullName}] Apify hides the Git URLs of the Actor's versions from this token, so the repository ` +
@@ -133,6 +137,7 @@ export const assertEnvVarsMatchDefaultVersion = (
     }
     if (versionNumber === defaultVersion.versionNumber) return;
     const version = actorInfo.versions.find((v) => v.versionNumber === versionNumber);
+    // TODO: always compare the names once Apify returns the env vars to scoped tokens, see isSourceHidden
     if (isSourceHidden(defaultVersion) || isSourceHidden(version)) {
         logger.warn(
             `[${actorFullName}] Apify hides the env vars of the Actor's versions from this token, so they could NOT be ` +
@@ -727,6 +732,7 @@ export const runBuilds = async ({
             // A token that can't see the source can't change it either, so a version expected to stay on one branch is
             // built as it is, and the commit it was built from is checked instead. Any other build has to point the
             // version somewhere new, which fails with a message that says so
+            // TODO: rely on hasSource alone once Apify returns the Git URL to scoped tokens, see isSourceHidden
             const trustsHiddenSource =
                 isSourceHidden(currentVersion) && shouldVerifyRepoUrl && (isFixedSourceBranch || isDefaultRequested);
             return {

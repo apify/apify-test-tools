@@ -50,6 +50,26 @@ export const findInstalledLibs = async (cwd: string): Promise<{ name: string; ve
 };
 
 /**
+ * What the lib can do, listed under `apify-test-tools.libFeatures` in its package.json, so the CLI doesn't depend on
+ * release numbers. `waits-for-unfinished-builds`: the lib waits for builds `ACTOR_BUILDS` lists with `finished: false`.
+ */
+export const LIB_WAITS_FOR_BUILDS_FEATURE = 'waits-for-unfinished-builds';
+
+/**
+ * Whether every lib the repository installed has the feature. False when none is installed, e.g. when the tests
+ * import it by path: that lib can be anything.
+ */
+export const installedLibsHaveFeature = async (cwd: string, feature: string): Promise<boolean> => {
+    const packageDirs = LIB_PACKAGE_NAMES.map((name) => findPackageDir(cwd, name)).filter((dir) => dir !== undefined);
+    if (packageDirs.length === 0) return false;
+    for (const packageDir of packageDirs) {
+        const features: unknown = (await readPackageJson(packageDir))['apify-test-tools']?.libFeatures;
+        if (!Array.isArray(features) || !features.includes(feature)) return false;
+    }
+    return true;
+};
+
+/**
  * Throws when the repository installed a lib older than `OLDEST_SUPPORTED_LIB_VERSION`, under either name.
  * A lib that isn't installed, e.g. one the tests import by path, passes.
  */

@@ -29,6 +29,13 @@ describe('getAffectedActors()', () => {
         expect(getAffectedActors()).toEqual(builds);
     });
 
+    // The schema drops unknown fields, and without this one the tests would run on a build that isn't done
+    it('keeps `finished`, which tells the tests to wait for the build', () => {
+        const build = { actorFullName: 'owner/actor', buildId: 'build-id', finished: false };
+        vi.stubEnv('ACTOR_BUILDS', JSON.stringify([build]));
+        expect(getAffectedActors()).toEqual([build]);
+    });
+
     it.each([
         '{',
         '{}',

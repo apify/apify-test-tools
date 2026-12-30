@@ -143,6 +143,11 @@ The CLI and the lib in one job can be different versions, so the formats between
 fields freely; renaming or removing one needs a new major tag. When the lib starts depending on a field, raise
 `OLDEST_SUPPORTED_LIB_VERSION` (below) to the lib version that first reads it.
 
+For a field the CLI should only send to a lib that understands it, list a feature under `apify-test-tools.libFeatures`
+in `package.json` instead, and have the CLI check it with `installedLibsHaveFeature` (`bin/lib-compat.ts`). No release
+number to guess, and older libs keep working. `waits-for-unfinished-builds` is one: `test` passes builds that are still
+running only to a lib that waits for them, and waits for them itself otherwise.
+
 **The CLI works with every lib version from `OLDEST_SUPPORTED_LIB_VERSION` up** (`bin/lib-compat.ts`). An
 older lib may read the contract differently, and a mismatch skips every test while the run still
 passes, so `test` refuses a repository whose installed lib is older. Raising the version breaks the callers still on

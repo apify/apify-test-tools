@@ -127,19 +127,21 @@ How a run with it works:
 2. Once it has found the affected Actors, and before any dependency is installed, the run copies the PR's code to
    `apify-test-tools/pr-testing`. This is the only step that gets the GitHub token. A run with nothing to build skips
    it.
-3. `build --source-branch apify-test-tools/pr-testing --source-commit <sha>` builds `0.99` as it is, and fails if Apify
-   built another commit than the one the run published (see
-   [Building from a fixed branch](cli.md#building-from-a-fixed-branch---source-branch)). The tests then run on those
-   builds, without holding the group.
+3. `build --source-branch apify-test-tools/pr-testing --source-commit <sha> --wait-until docker-build` builds `0.99` as
+   it is (see [Building from a fixed branch](cli.md#building-from-a-fixed-branch---source-branch)). It returns as soon
+   as every build has cloned `apify-test-tools/pr-testing` (checked against the commit the run published), passed the
+   `actor.json` and schema checks, and started its Docker build. That ends `platformBuild`, so the next run can start.
+4. The builds go on while `platformTest` installs the dependencies. Its Test step waits for them with the test tokens,
+   then runs the tests.
 
 `apify-test-tools/pr-testing` holds the PR's files without `.github/`. GitHub doesn't let the workflow token push
 changes to workflow files, and Actor builds don't read that folder. Fork PRs can't publish, as they can't build today.
 
 To opt a repository in:
 
-1. In Apify Console, check that every Actor has a version `0.99`, with the default version's env vars and a build tag
-   other than the default one (usually `latest`). Most have one from earlier PRs. Builds from
-   `apify-test-tools/pr-testing` fail without it.
+1. Run [`setup-test-version`](cli.md#setting-up-the-test-version-setup-test-version) once, with tokens that can change
+   the Actors. It points `0.99` at `apify-test-tools/pr-testing`, gives it the build tag `pr-testing`, and copies the
+   default version's plain env vars. Add the secret env vars it lists in Apify Console.
 2. If a branch ruleset covers every branch and requires pull requests or status checks, exclude
    `apify-test-tools/pr-testing` from it, or `apify-test-tools/**`. Rules that require signed commits or block force
    pushes need no change: the run makes the commit through GitHub's API, which signs it, and only moves the branch
@@ -159,22 +161,18 @@ To opt a repository in:
                 CONFIG_SECRETS: ...
     ```
 
-    Keep the build tokens that can change the Actors for now: the first time a PR builds an Actor, its `0.99` gets
-    pointed at `apify-test-tools/pr-testing`.
-
-4. Once each Actor's `0.99` builds from `apify-test-tools/pr-testing` (a PR built it, or you set its Git URL in Apify
-   Console to `<repo>#apify-test-tools/pr-testing`, with `:<folder>` for an Actor in a subfolder), replace the build
-   tokens in `CONFIG_SECRETS` with tokens that only have the Build permission, here and in
-   [`public_push-build-latest.yaml`](#public_push-build-latestyaml). It then builds each default version as it is, so
-   check that they point at `master` first. If the same token also runs the tests (`testTokenEnvVar`), it needs the Run
-   permission and whatever else the tests use, such as access to the default run storages.
+4. Once a PR passes, replace the build tokens in `CONFIG_SECRETS` with tokens that only have the Build permission, here
+   and in [`public_push-build-latest.yaml`](#public_push-build-latestyaml). It then builds each default version as it
+   is, so check that they point at `master` first. If the same token also runs the tests (`testTokenEnvVar`), it needs
+   the Run permission and whatever else the tests use, such as access to the default run storages.
 
     Apify hides the env vars from such tokens, so `require-env-vars-in-sync` can only warn. Keep the env vars of `0.99`
-    in sync with the default version yourself.
+    in sync with the default version yourself. `setup-test-version --dry-run`, with a token that can change the Actors,
+    lists the differences.
 
-When you add an Actor, point its `0.99` at `apify-test-tools/pr-testing` the same way. Until then, its build fails with
-a message that says so. When you move an Actor to another folder, update the Git URL of both `0.99` and the default
-version: nothing fails if you forget, since the build tokens can't see the folder (see
+Run `setup-test-version` again when you add an Actor. Until then, its build fails with a message that says so. Run it
+also when you move an Actor to another folder, and update the Git URL of its default version: nothing fails if you
+forget, since the build tokens can't see the folder (see
 [Tokens with limited permissions](cli.md#tokens-with-limited-permissions)).
 
 To opt out, turn the input off and give the PR workflow a token that can change the Actors again. The next run points
@@ -186,6 +184,9 @@ Why it works this way:
 - **A job-wide queue instead of a lock of our own.** A lock kept in the branch's last commit handed over faster and let
   runs with nothing to build skip the wait. But it needed much more code, a wait limit, and `actions: read` from every
   caller. Queueing a separate job for only the push and the build would make every run wait for one more runner.
+- **The builds' own logs say when the queue can move on.** A build needs the branch only until it has cloned it.
+  Waiting for the Docker build, which starts right after, also lets `actor.json` and schema errors fail the build job.
+  The log names the cloned commit, so a build of any other code fails the run.
 - **The commit is checked, not the version's Git URL.** Apify hides the URL from tokens with limited permissions, but
   shows the commit of every build. That also proves more: the build has this PR's code, wherever the version points.
 - **`.github/` is left out of every commit**, not only when a PR changes it. The branch jumps between unrelated PRs,

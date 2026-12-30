@@ -20,8 +20,8 @@ on:
                 required: false
             # Opt-in: build 0.99 from one fixed branch, so the Apify build tokens only need the BUILD permission. Each
             # run copies the PR code to that branch, apify-test-tools/pr-testing, instead of pointing 0.99 at the PR's
-            # branch. Needs `contents: write` on the calling job. See "Building from the fixed branch" in
-            # docs/workflows.md.
+            # branch. Needs `contents: write` on the calling job, and 0.99 set up with
+            # `apify-test-tools setup-test-version`. See "Building from the fixed branch" in docs/workflows.md.
             build-from-fixed-branch:
                 type: boolean
                 default: false
@@ -128,8 +128,9 @@ jobs:
             # run-with-apify-tokens.mjs reads the build token names from apify-test-tools.config.json
             # and hands the build those secrets and nothing else, so the tokens stay in this one command instead of the whole job.
             # The library never sees secrets it doesn't need
-            # With build-from-fixed-branch, 0.99 builds from pr-testing as it is, and other PRs wait until this job
-            # ends to publish there
+            # With build-from-fixed-branch, 0.99 builds from pr-testing as it is, and other PRs wait until this job ends
+            # to publish there. So Build only waits until every build has cloned the branch and started its Docker
+            # build (--wait-until docker-build): schema errors still fail it, and platformTest waits for the rest.
             # Skipped when there is nothing to build, like the publish step: pr-testing then holds another PR's code
             - name: Build
               if: steps.affected.outputs.needs-build == 'true'
@@ -144,7 +145,7 @@ jobs:
               run: |
                   source_branch=()
                   if [ "$BUILD_FROM_FIXED_BRANCH" = true ]; then
-                      source_branch=(--source-branch apify-test-tools/pr-testing --source-commit "$PUBLISHED_COMMIT")
+                      source_branch=(--source-branch apify-test-tools/pr-testing --source-commit "$PUBLISHED_COMMIT" --wait-until docker-build)
                   fi
                   jq '{ actors: (.functionallyChangedActors + .testChangedActors) }' affected.json \
                     | node "$SCRIPTS_PATH/run-with-apify-tokens.mjs" --tokens build \
@@ -210,7 +211,8 @@ jobs:
                   npm-token: ${{ secrets.NPM_TOKEN }}
 
             # Runs the repo's test code and its whole import graph, so it gets only the tokens the tests run the Actors
-            # with: each Actor's `testTokenEnvVar`.
+            # with: each Actor's `testTokenEnvVar`. With build-from-fixed-branch, it first waits with those tokens for
+            # the builds that were still running when Build ended.
             - name: Test
               env:
                   CONFIG_SECRETS: ${{ secrets.CONFIG_SECRETS }}

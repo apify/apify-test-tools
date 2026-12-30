@@ -223,14 +223,15 @@ Other fields are ignored, and every Actor must be in the config. An empty `actor
 into a successful run that built nothing. In GitHub Actions, give such a step `shell: bash` so the pipe also fails on
 its own (the default shell has no `pipefail`).
 
-| Flag                         | Default             | Meaning                                                                                                                                     |
-| ---------------------------- | ------------------- | ------------------------------------------------------------------------------------------------------------------------------------------- |
-| `--version-number`           | required            | Version to build, as `<major>.<minor>` like `0.99`, or `default` for each Actor's default version (the one its default build tag points to) |
-| `--repo-url`                 | the `origin` remote | Repository to build from, see [Repository check](#repository-check)                                                                         |
-| `--source-branch`            | the checked-out one | Branch to build from, see [Building from a fixed branch](#building-from-a-fixed-branch---source-branch)                                     |
-| `--source-commit`            | not checked         | Commit every build must be built from, see [Building from a fixed branch](#building-from-a-fixed-branch---source-branch)                    |
-| `--require-env-vars-in-sync` | `false`             | Fail unless the built version's env var names match the default version's, see [Env var check](#env-var-check)                              |
-| `--dry-run`                  | `false`             | See [Dry runs](#dry-runs---dry-run)                                                                                                         |
+| Flag                         | Default             | Meaning                                                                                                                                       |
+| ---------------------------- | ------------------- | --------------------------------------------------------------------------------------------------------------------------------------------- |
+| `--version-number`           | required            | Version to build, as `<major>.<minor>` like `0.99`, or `default` for each Actor's default version (the one its default build tag points to)   |
+| `--repo-url`                 | the `origin` remote | Repository to build from, see [Repository check](#repository-check)                                                                           |
+| `--source-branch`            | the checked-out one | Branch to build from, see [Building from a fixed branch](#building-from-a-fixed-branch---source-branch)                                       |
+| `--source-commit`            | not checked         | Commit every build must be built from, see [Building from a fixed branch](#building-from-a-fixed-branch---source-branch)                      |
+| `--require-env-vars-in-sync` | `false`             | Fail unless the built version's env var names match the default version's, see [Env var check](#env-var-check)                                |
+| `--wait-until`               | `finished`          | `finished` or `docker-build`, see [Returning once the Docker builds start](#returning-once-the-docker-builds-start---wait-until-docker-build) |
+| `--dry-run`                  | `false`             | See [Dry runs](#dry-runs---dry-run)                                                                                                           |
 
 The output is the build array the library reads from `ACTOR_BUILDS`. A reused default build is the Actor's name alone:
 
@@ -263,12 +264,14 @@ the Read permission. Such a token can't change an Actor either, so `build` works
 - With `--source-branch`, it builds the version as it is. Pass `--source-commit` to make sure that the build has the
   right code.
 - With `--version-number default`, it builds the default version as it is, and warns if the build was built from another
-  commit than the checked-out one. That happens when the version points elsewhere, or after a later push.
+  commit than the checked-out one. That happens when the version points elsewhere, or after a later push. With
+  `--wait-until docker-build` it doesn't compare them.
 - Any other build has to point the version at another branch, so it fails. `--repo-url` does too.
 - The [env var check](#env-var-check) only warns that it couldn't compare the names.
 
 A commit doesn't show which folder was built. So after moving an Actor to another folder, update the Git URL of its
-versions yourself, or `build` keeps building the old folder without noticing.
+versions, or `build` keeps building the old folder without noticing. For the test version,
+[`setup-test-version`](#setting-up-the-test-version-setup-test-version) does it.
 
 ### Repository check
 
@@ -300,7 +303,8 @@ The CLI leaves the check off by default, so a one-off build (for example, of a d
 `apify-test-tools/pr-testing`. It builds whatever the branch holds, so make sure that's the code you want to test. Before
 building, it checks that:
 
-- The version exists. Creating it would leave out its env vars and build tag, which `build` doesn't set.
+- The version exists. [`setup-test-version`](#setting-up-the-test-version-setup-test-version) creates it with the right
+  build tag and env vars, which `build` doesn't set.
 - A version given by number doesn't have the default build tag (usually `latest`), even if it's the default version.
   Otherwise every build of it would go to users. Only `--version-number default` builds a version with that tag.
   Without `--source-branch`, `build` only warns about it.
@@ -310,6 +314,29 @@ A detached `HEAD` is fine here.
 With `--source-commit <sha>`, the full SHA of the commit you expect the branch to be at, `build` fails if Apify built
 another commit. That happens when the version doesn't point at the branch, or when something else moved the branch in
 between. If Apify doesn't say which commit it built, there is only a warning.
+
+### Returning once the Docker builds start (`--wait-until docker-build`)
+
+By default `build` returns once every build it started has succeeded. With `--wait-until docker-build`, it returns as
+soon as each of them has started its Docker build (`Building container image` in the build log). By then the build has
+cloned its source, checked as above with `--source-commit` (here the commit comes from the build log), and the platform has checked its `actor.json` and schemas.
+So a build that fails on those, usually within seconds, still fails `build`. The builds go on, and `build` prints them
+with `"finished": false`:
+
+```json
+[
+    {
+        "buildId": "...",
+        "actorRawId": "...",
+        "buildNumber": "...",
+        "actorFullName": "john.doe/my-actor",
+        "finished": false
+    }
+]
+```
+
+[`test`](#running-tests-test) waits for those builds to succeed before it runs any test. The PR workflow uses this
+to keep `apify-test-tools/pr-testing` to itself only while the builds clone it, so the next PR waits less.
 
 ## Build from local source (`build-from-local`)
 
@@ -337,6 +364,54 @@ APIFY_TOKEN_JOHN_DOE=<token> npx @apify/test-tools build-from-local --actors joh
 | `--ignore`                   | none    | Never build these Actors                                                                                 |
 | `--require-env-vars-in-sync` | `false` | Fail unless the env var names of `0.98` match the default version's, see [Env var check](#env-var-check) |
 | `--dry-run`                  | `false` | Check the token, the Actor, and the zipped sources without uploading or building                         |
+
+## Setting up the test version (`setup-test-version`)
+
+Points each Actor's test version (`0.99`) at a fixed branch (`apify-test-tools/pr-testing`) for good, so CI can build
+it with a token that only has the Build permission (see
+[Building from the fixed branch](workflows.md#building-from-the-fixed-branch-opt-in)). Run it once per repository, with
+tokens that can change the Actors, and again when you add an Actor or move one to another folder. A token with limited
+permissions can't do it, and the command says so before it changes anything. Running it again changes nothing that's already set up.
+
+```bash
+APIFY_TOKEN_JOHN_DOE=<token> npx @apify/test-tools setup-test-version --dry-run
+APIFY_TOKEN_JOHN_DOE=<token> npx @apify/test-tools setup-test-version
+```
+
+For each Actor, it:
+
+- creates the version, or updates it, to build from `<origin>#apify-test-tools/pr-testing[:folder]`, after the
+  same [Repository check](#repository-check) as `build`;
+- gives it the build tag `pr-testing`. It refuses to set up the default version itself;
+- copies the default version's plain env vars it doesn't have. It never changes or removes the env vars it has. The API
+  doesn't return secret values, so it lists the secret env vars to add in Apify Console, and the env vars only the test
+  version has.
+
+| Flag               | Default                       | Meaning                                                             |
+| ------------------ | ----------------------------- | ------------------------------------------------------------------- |
+| `--version-number` | `0.99`                        | The test version to set up                                          |
+| `--source-branch`  | `apify-test-tools/pr-testing` | The branch it builds from                                           |
+| `--actors`         | all                           | Only set up these Actors                                            |
+| `--ignore`         | none                          | Never set up these Actors                                           |
+| `--repo-url`       | the `origin` remote           | Repository to build from, see [Repository check](#repository-check) |
+| `--dry-run`        | `false`                       | See [Dry runs](#dry-runs---dry-run)                                 |
+
+It prints what it did for each Actor:
+
+```json
+[
+    {
+        "actorFullName": "john.doe/my-actor",
+        "versionNumber": "0.99",
+        "gitRepoUrl": "git@github.com:john-doe/actors#apify-test-tools/pr-testing:actors/my-actor",
+        "buildTag": "pr-testing",
+        "version": "updated",
+        "copiedEnvVars": ["MAX_ITEMS"],
+        "secretEnvVarsToAdd": ["API_KEY"],
+        "extraEnvVars": []
+    }
+]
+```
 
 ## Releasing Actors
 
@@ -413,6 +488,10 @@ is an error, as with `build`.
 Each Actor's tests run with its test token, the environment variable named by its `testTokenEnvVar`. `test` reads the
 config for it, so the config file must exist. An Actor that isn't in the config, or whose token isn't set, gets a
 warning, and only its own tests fail.
+
+A build listed with `"finished": false`, as [`build --wait-until docker-build`](#returning-once-the-docker-builds-start---wait-until-docker-build)
+prints them, is waited for first, with the Actor's test token. If one doesn't succeed, or the token is missing or can't
+read the build, no test runs and the report fails with the reason.
 
 `test` passes the Actors to Vitest as `ACTOR_BUILDS`, each with its `testTokenEnvVar`, replacing any `ACTOR_BUILDS` in
 its own environment. It needs `vitest` installed in the repository, and fails if the repository has `@apify/test-tools`

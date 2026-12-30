@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 // Copies the checked-out PR code to the pr-testing branch. The test version (0.99) of every Actor builds from
-// pr-testing for good, so the build that follows needs an Apify token that may only build, not change the Actor.
+// pr-testing for good (see `apify-test-tools setup-test-version`), so the build that follows needs an Apify token that
+// may only build, not change the Actor.
 //
 //     GITHUB_TOKEN=... PR_NUMBER=123 node .github/scripts/publish-pr-testing.mjs
 //
@@ -28,13 +29,8 @@ import path from 'node:path';
 import process from 'node:process';
 import { pathToFileURL } from 'node:url';
 
+import { PR_TESTING_BRANCH } from '../bin/pr-testing-branch.js';
 import { GitCommandError, runGitCommand } from '../bin/utils.js';
-
-/**
- * The branch each PR's code is copied to when `build-from-fixed-branch` is on. The workflow names it too, for
- * `build --source-branch`.
- */
-const PR_TESTING_BRANCH = 'apify-test-tools/pr-testing';
 
 type RunAttempt = { runId: string; attempt: string };
 

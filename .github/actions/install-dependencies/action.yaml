@@ -31,12 +31,16 @@ runs:
           if: steps.package-manager.outputs.name == 'pnpm'
           uses: pnpm/action-setup@v6
 
+        # npm puts versions that conflict with the root in the workspace package's own node_modules, so cache those too.
+        # The exclusion keeps folders already inside a cached node_modules from being archived twice.
         - name: Cache dependencies npm
           if: steps.package-manager.outputs.name == 'npm'
           id: check-dependencies-cache
           uses: actions/cache@v5
           with:
-              path: node_modules
+              path: |
+                  **/node_modules
+                  !**/node_modules/**/node_modules
               key: modules-npm-${{ hashFiles('package-lock.json') }}
 
         - name: install npm dependencies
